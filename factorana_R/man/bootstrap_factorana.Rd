@@ -13,7 +13,8 @@ bootstrap_factorana(
   control = NULL,
   seed = NULL,
   conf_level = 0.95,
-  ...
+  ...,
+  id_var = NULL
 )
 }
 \arguments{
@@ -36,6 +37,9 @@ is used (each row is its own cluster).}
 \item{conf_level}{Confidence level for percentile intervals.}
 
 \item{...}{Passed to \code{\link[=estimate_model_rcpp]{estimate_model_rcpp()}}.}
+
+\item{id_var}{Optional name of a column of \code{data} that identifies its rows
+(no missing and no repeated value). Stored in the object as \code{ids}.}
 }
 \value{
 A \code{factorana_bootstrap} object (see \code{\link[=collect_bootstrap]{collect_bootstrap()}}).
@@ -43,7 +47,10 @@ A \code{factorana_bootstrap} object (see \code{\link[=collect_bootstrap]{collect
 \description{
 Generates \code{R} bootstrap samples, fits every replicate in a local loop (each
 fit is restartable via \verb{stage_dir/sample_<id>.rds}), and collects the
-results. For a single estimation stage on one machine. For multi-stage,
+results. A later call on the same \code{stage_dir} reads the samples saved there
+and draws none, and it stops when the saved samples do not fit the call
+(number of rows, \code{R}, \code{cluster} or \code{seed}). For a single estimation stage on
+one machine. For multi-stage,
 distributed, or restart-heavy workflows, use the primitives
 (\code{\link[=generate_bootstrap_samples]{generate_bootstrap_samples()}}, \code{\link[=bootstrap_fit_sample]{bootstrap_fit_sample()}},
 \code{\link[=collect_bootstrap]{collect_bootstrap()}}) directly so each stage and sample is an independent,

@@ -7,6 +7,10 @@
 #   collect_bootstrap()           -- read finished samples -> SE + percentile CIs
 #   bootstrap_factorana()         -- single-node convenience driver over the above
 #
+# The samples are one object in one file (bootstrap_samples.rds): an integer matrix with one
+# row per observation and one column per bootstrap sample, each cell the number of times the
+# observation was drawn.
+#
 # Resampling uses integer frequency weights (cluster or row multiplicities)
 # rather than physically duplicating rows. Estimating with these weights is
 # numerically identical to estimating on the expanded data, and it reuses the
@@ -22,6 +26,13 @@
 #' once so that the same replicate is reproducible across nodes and across
 #' restarts.
 #'
+#' All samples are held in one table, saved as one file: `weights` has one row
+#' per row of `data` and one column per bootstrap sample (named `"1"` to
+#' `"R"`), and a cell is the number of times that observation enters that
+#' sample. With `id_var` the object also stores the identifier of each row, and
+#' [bootstrap_fit_sample()] stops when the data it receives have other
+#' identifiers or another row order.
+#'
 #' @param data Data frame used for estimation.
 #' @param R Number of bootstrap replicates.
 #' @param cluster Optional cluster id: a column name in `data` or a vector of
@@ -30,16 +41,41 @@
 #' @param dir Optional directory to write the samples object to (as
 #'   `bootstrap_samples.rds`). Created if it does not exist.
 #' @param seed Optional integer seed for reproducibility.
+#' @param overwrite If `FALSE` (default), the call stops when `dir` already
+#'   holds a `bootstrap_samples.rds`, so that fits already estimated keep the
+#'   samples they were drawn from. `TRUE` draws new samples and replaces the file.
+#' @param id_var Optional name of a column of `data` that identifies its rows
+#'   (no missing and no repeated value). Stored in the object as `ids`.
 #' @return A `factorana_boot_samples` list with `weights` (an integer
-#'   `nrow(data)` x `R` matrix), and metadata (`R`, `nobs`, `n_clusters`).
+#'   `nrow(data)` x `R` matrix, columns named by sample number), `ids` and
+#'   `id_var` (`NULL` without `id_var`), and metadata (`R`, `nobs`,
+#'   `n_clusters`, `cluster`, `seed`).
 #'   Invisibly returns the same object when `dir` is supplied.
 #' @seealso [bootstrap_fit_sample()], [collect_bootstrap()], [bootstrap_factorana()]
 #' @export
 generate_bootstrap_samples <- function(data, R, cluster = NULL, dir = NULL,
-                                       seed = NULL) {
+                                       seed = NULL, overwrite = FALSE, id_var = NULL) {
   nobs <- nrow(data)
+  ids <- NULL
+  if (!is.null(id_var)) {
+    if (!is.character(id_var) || length(id_var) != 1L || !id_var %in% colnames(data)) {
+      stop("`id_var` must be the name of a column of `data`.")
+    }
+    ids <- data[[id_var]]
+    if (anyNA(ids) || anyDuplicated(ids) > 0L) {
+      stop("`id_var` ('", id_var, "') must identify the rows of `data`: it has missing or repeated values.")
+    }
+  }
   if (!is.numeric(R) || length(R) != 1L || R < 1) stop("`R` must be a positive integer.")
   R <- as.integer(R)
+  if (!is.null(dir)) {
+    samples_file <- file.path(dir, "bootstrap_samples.rds")
+    if (file.exists(samples_file) && !isTRUE(overwrite)) {
+      stop("'", samples_file, "' already exists. The samples are drawn once, and every fit ",
+           "reads them from this file. Pass the file to bootstrap_fit_sample(), or set ",
+           "overwrite = TRUE to draw new samples.")
+    }
+  }
   if (!is.null(seed)) set.seed(seed)
 
   if (is.null(cluster)) {
@@ -67,8 +103,10 @@ generate_bootstrap_samples <- function(data, R, cluster = NULL, dir = NULL,
     W[, b] <- w
   }
 
+  colnames(W) <- as.character(seq_len(R))
   samples <- list(weights = W, R = R, nobs = nobs, n_clusters = G,
-                  cluster = if (is.null(cluster)) NULL else cluster, seed = seed)
+                  cluster = if (is.null(cluster)) NULL else cluster, seed = seed,
+                  id_var = id_var, ids = ids)
   class(samples) <- "factorana_boot_samples"
 
   if (!is.null(dir)) {
@@ -76,6 +114,34 @@ generate_bootstrap_samples <- function(data, R, cluster = NULL, dir = NULL,
     saveRDS(samples, file.path(dir, "bootstrap_samples.rds"))
     return(invisible(samples))
   }
+  samples
+}
+
+# The samples of a bootstrap directory: the saved file when the directory has one, a new draw
+# otherwise. A saved file that does not fit the call stops the run.
+bootstrap_samples_of_dir <- function(data, R, cluster, dir, seed, id_var = NULL) {
+  samples_file <- file.path(dir, "bootstrap_samples.rds")
+  if (!file.exists(samples_file)) {
+    return(generate_bootstrap_samples(data, R = R, cluster = cluster, dir = dir, seed = seed,
+                                      id_var = id_var))
+  }
+  samples <- readRDS(samples_file)
+  if (!inherits(samples, "factorana_boot_samples")) {
+    stop("'", samples_file, "' is not a factorana_boot_samples object.")
+  }
+  differs <- c(
+    if (samples$nobs != nrow(data)) sprintf("%d rows (the data have %d)", samples$nobs, nrow(data)),
+    if (samples$R != as.integer(R)) sprintf("%d samples (the call asks for %d)", samples$R, as.integer(R)),
+    if (!identical(samples$cluster, cluster)) "another cluster variable",
+    if (!is.null(id_var) && !identical(samples$id_var, id_var)) "another id_var",
+    if (!is.null(seed) && !is.null(samples$seed) && !identical(as.numeric(seed), as.numeric(samples$seed)))
+      sprintf("seed %s (the call gives %s)", format(samples$seed), format(seed))
+  )
+  if (length(differs) > 0L) {
+    stop("'", samples_file, "' holds samples drawn with ", paste(differs, collapse = ", "),
+         ". Use another directory, or delete the file and the fits estimated from it.")
+  }
+  message("Using the bootstrap samples saved in '", samples_file, "'")
   samples
 }
 
@@ -101,7 +167,10 @@ generate_bootstrap_samples <- function(data, R, cluster = NULL, dir = NULL,
 #' @param sample_id Integer replicate index (1..R).
 #' @param stage_dir Directory for this stage's per-sample result files.
 #' @param control Estimation control (see [define_estimation_control()]).
-#' @param ... Passed to [estimate_model_rcpp()] (e.g. `optimizer`, `parallel`).
+#' @param ... Passed to [estimate_model_rcpp()] (e.g. `optimizer`, `parallel`,
+#'   `init_params`). `factor_scores`, `factor_ses` and `init_factor_scores` hold
+#'   one row per row of `data`, and the function keeps the rows of the drawn
+#'   observations.
 #' @param weight_col Name of the temporary weight column added to the data.
 #' @param overwrite If `TRUE`, re-estimate even if the output file exists.
 #' @return Invisibly, the path to the written result file.
@@ -129,6 +198,15 @@ bootstrap_fit_sample <- function(model_system, data, samples, sample_id,
   if (weight_col %in% colnames(data)) {
     stop("`weight_col` ('", weight_col, "') already exists in `data`; choose another.")
   }
+  if (!is.null(samples$id_var)) {
+    if (!samples$id_var %in% colnames(data)) {
+      stop("The samples were drawn with id_var = '", samples$id_var, "', which is not a column of `data`.")
+    }
+    if (!identical(as.character(data[[samples$id_var]]), as.character(samples$ids))) {
+      stop("The rows of `data` are not the rows the samples were drawn for: '", samples$id_var,
+           "' has other values or another order.")
+    }
+  }
 
   w <- samples$weights[, sample_id]
   keep <- w > 0L
@@ -138,7 +216,21 @@ bootstrap_fit_sample <- function(model_system, data, samples, sample_id,
   ms_b <- model_system
   ms_b$weights <- weight_col
 
-  fit <- estimate_model_rcpp(ms_b, data_b, control = control, ...)
+  # Arguments with one row per observation follow the rows kept
+  dots <- list(...)
+  for (nm in intersect(names(dots), c("factor_scores", "factor_ses", "init_factor_scores"))) {
+    v <- dots[[nm]]
+    if (is.null(v)) next
+    n_v <- if (is.null(dim(v))) length(v) else nrow(v)
+    if (n_v == nrow(data)) {
+      dots[[nm]] <- if (is.null(dim(v))) v[keep] else v[keep, , drop = FALSE]
+    } else if (n_v != sum(keep)) {
+      stop(sprintf("`%s` has %d rows. It needs one row per row of `data` (%d).",
+                   nm, n_v, nrow(data)))
+    }
+  }
+
+  fit <- do.call(estimate_model_rcpp, c(list(ms_b, data_b, control = control), dots))
   fit$bootstrap_sample_id <- sample_id
   saveRDS(fit, out_file)
   invisible(out_file)
@@ -207,7 +299,10 @@ collect_bootstrap <- function(stage_dir, conf_level = 0.95,
 #'
 #' Generates `R` bootstrap samples, fits every replicate in a local loop (each
 #' fit is restartable via `stage_dir/sample_<id>.rds`), and collects the
-#' results. For a single estimation stage on one machine. For multi-stage,
+#' results. A later call on the same `stage_dir` reads the samples saved there
+#' and draws none, and it stops when the saved samples do not fit the call
+#' (number of rows, `R`, `cluster` or `seed`). For a single estimation stage on
+#' one machine. For multi-stage,
 #' distributed, or restart-heavy workflows, use the primitives
 #' ([generate_bootstrap_samples()], [bootstrap_fit_sample()],
 #' [collect_bootstrap()]) directly so each stage and sample is an independent,
@@ -224,9 +319,9 @@ collect_bootstrap <- function(stage_dir, conf_level = 0.95,
 #' @export
 bootstrap_factorana <- function(model_system, data, R, cluster = NULL,
                                 stage_dir, control = NULL, seed = NULL,
-                                conf_level = 0.95, ...) {
-  samples <- generate_bootstrap_samples(data, R = R, cluster = cluster,
-                                         dir = stage_dir, seed = seed)
+                                conf_level = 0.95, ..., id_var = NULL) {
+  samples <- bootstrap_samples_of_dir(data, R = R, cluster = cluster,
+                                      dir = stage_dir, seed = seed, id_var = id_var)
   for (b in seq_len(samples$R)) {
     bootstrap_fit_sample(model_system, data, samples, sample_id = b,
                          stage_dir = stage_dir, control = control, ...)
@@ -240,7 +335,9 @@ bootstrap_factorana <- function(model_system, data, R, cluster = NULL,
 #' stage in turn, chaining every stage on that replicate's own earlier-stage
 #' fits. Each (stage, sample) fit is written to `dir/stage_<k>/sample_<id>.rds`
 #' and skipped if it already exists, so an interrupted run resumes where it
-#' stopped. If a stage fails to converge for a replicate, its later stages are
+#' stopped. The samples are drawn in the first call and saved in `dir`, and a
+#' later call reads that file, so every stage of a replicate uses one draw. If a
+#' stage fails to converge for a replicate, its later stages are
 #' skipped (so a bad earlier fit is not chained forward).
 #'
 #' For distributed (multi-node) runs, drive the same per-stage, per-sample work
@@ -262,6 +359,8 @@ bootstrap_factorana <- function(model_system, data, R, cluster = NULL,
 #' @param seed Optional seed for sample generation.
 #' @param conf_level Confidence level for percentile intervals.
 #' @param ... Passed to [estimate_model_rcpp()] for every stage fit.
+#' @param id_var Optional name of a column of `data` that identifies its rows;
+#'   see [generate_bootstrap_samples()].
 #' @return A `factorana_bootstrap_multistage` list with a per-stage
 #'   [collect_bootstrap()] summary in `stages` and `final` pointing at the last
 #'   stage.
@@ -269,15 +368,15 @@ bootstrap_factorana <- function(model_system, data, R, cluster = NULL,
 #' @export
 bootstrap_factorana_multistage <- function(stage_builders, data, R, cluster = NULL,
                                            dir, control = NULL, seed = NULL,
-                                           conf_level = 0.95, ...) {
+                                           conf_level = 0.95, ..., id_var = NULL) {
   if (!is.list(stage_builders) || length(stage_builders) < 1L ||
       !all(vapply(stage_builders, is.function, logical(1)))) {
     stop("`stage_builders` must be a non-empty list of functions ",
          "with signature function(prev_fits, data).")
   }
   n_stages <- length(stage_builders)
-  samples <- generate_bootstrap_samples(data, R = R, cluster = cluster,
-                                        dir = dir, seed = seed)
+  samples <- bootstrap_samples_of_dir(data, R = R, cluster = cluster,
+                                      dir = dir, seed = seed, id_var = id_var)
   stage_dirs <- file.path(dir, sprintf("stage_%d", seq_len(n_stages)))
 
   for (b in seq_len(samples$R)) {
@@ -335,5 +434,19 @@ print.factorana_bootstrap <- function(x, ...) {
   cat("Confidence level:", x$conf_level, "\n\n")
   print(utils::head(x$ci, 20), row.names = FALSE)
   if (nrow(x$ci) > 20) cat("... (", nrow(x$ci) - 20, "more parameters)\n")
+  invisible(x)
+}
+
+#' @export
+print.factorana_boot_samples <- function(x, ...) {
+  cat(sprintf("factorana bootstrap samples: %d samples of %d observations", x$R, x$nobs))
+  if (!is.null(x$cluster)) cat(sprintf(", %d clusters", x$n_clusters))
+  if (!is.null(x$seed)) cat(sprintf(", seed %s", format(x$seed)))
+  cat("\nweights: one row per observation, one column per sample, a cell is the frequency\n")
+  r <- seq_len(min(6L, x$nobs)); k <- seq_len(min(8L, x$R))
+  corner <- x$weights[r, k, drop = FALSE]
+  rownames(corner) <- if (is.null(x$ids)) r else as.character(x$ids[r])
+  print(corner)
+  if (x$nobs > 6L || x$R > 8L) cat("...\n")
   invisible(x)
 }

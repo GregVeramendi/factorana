@@ -1975,11 +1975,14 @@ void Model::EvalOprobit(double expres, int outcome_value,
     threshold[0] = param[thresh_idx];
     threshold[1] = param[thresh_idx];
 
-    for (int icat = 2; icat <= obsCat; icat++) {
+    // The increments are parameters thresh_idx + 1 .. thresh_idx + numchoice - 2. An observation
+    // in the top category stops at the last of them: the slot after it belongs to the next
+    // model, or lies past the end of the parameter vector when this model is the last one.
+    for (int icat = 2; icat <= obsCat && icat < numchoice; icat++) {
         double incr = std::fabs(param[thresh_idx + icat - 1]);
         if (incr < MIN_THRESH_INCREMENT) incr = MIN_THRESH_INCREMENT;
         if (icat < obsCat) threshold[0] += incr;
-        if (icat < numchoice) threshold[1] += incr;
+        threshold[1] += incr;
     }
 
     // Compute CDFs at thresholds

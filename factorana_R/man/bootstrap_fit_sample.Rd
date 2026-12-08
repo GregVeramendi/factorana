@@ -31,7 +31,10 @@ this sample if estimating a later stage).}
 
 \item{control}{Estimation control (see \code{\link[=define_estimation_control]{define_estimation_control()}}).}
 
-\item{...}{Passed to \code{\link[=estimate_model_rcpp]{estimate_model_rcpp()}} (e.g. \code{optimizer}, \code{parallel}).}
+\item{...}{Passed to \code{\link[=estimate_model_rcpp]{estimate_model_rcpp()}} (e.g. \code{optimizer}, \code{parallel},
+\code{init_params}). \code{factor_scores}, \code{factor_ses} and \code{init_factor_scores} hold
+one row per row of \code{data}, and the function keeps the rows of the drawn
+observations.}
 
 \item{weight_col}{Name of the temporary weight column added to the data.}
 

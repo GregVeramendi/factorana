@@ -218,7 +218,12 @@ void FactorModel::SetAdaptiveQuadrature(const std::vector<std::vector<double>>& 
     obs_nquad.resize(nobs);
     obs_fac_center.resize(nobs);
     obs_fac_se.resize(nobs);
-    obs_weights.resize(nobs, 1.0);
+    // Observation weights set before this call (model_system$weights) are kept. The importance
+    // sampling factors of the adaptive rule enter per integration point in CalcLkhd, so without
+    // such weights every observation has weight 1.
+    if (!(use_weights && obs_weights.size() == static_cast<size_t>(nobs))) {
+        obs_weights.assign(nobs, 1.0);
+    }
 
     // Collect all unique nquad values needed
     std::set<int> needed_nquad;
@@ -290,7 +295,6 @@ void FactorModel::SetAdaptiveQuadrature(const std::vector<std::vector<double>>& 
 
         // Note: Importance sampling weights are computed per integration point in CalcLkhd,
         // not per observation, because they depend on the quadrature node values.
-        obs_weights[iobs] = 1.0;  // Default weight
     }
 
     // Pre-compute GH quadrature nodes/weights for all needed sizes

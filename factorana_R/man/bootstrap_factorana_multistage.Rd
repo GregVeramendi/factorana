@@ -13,7 +13,8 @@ bootstrap_factorana_multistage(
   control = NULL,
   seed = NULL,
   conf_level = 0.95,
-  ...
+  ...,
+  id_var = NULL
 )
 }
 \arguments{
@@ -40,6 +41,9 @@ subdirectories (\verb{stage_1/}, \verb{stage_2/}, ...).}
 \item{conf_level}{Confidence level for percentile intervals.}
 
 \item{...}{Passed to \code{\link[=estimate_model_rcpp]{estimate_model_rcpp()}} for every stage fit.}
+
+\item{id_var}{Optional name of a column of \code{data} that identifies its rows;
+see \code{\link[=generate_bootstrap_samples]{generate_bootstrap_samples()}}.}
 }
 \value{
 A \code{factorana_bootstrap_multistage} list with a per-stage
@@ -51,7 +55,9 @@ Runs a multi-stage bootstrap on one machine: for each replicate, fits each
 stage in turn, chaining every stage on that replicate's own earlier-stage
 fits. Each (stage, sample) fit is written to \verb{dir/stage_<k>/sample_<id>.rds}
 and skipped if it already exists, so an interrupted run resumes where it
-stopped. If a stage fails to converge for a replicate, its later stages are
+stopped. The samples are drawn in the first call and saved in \code{dir}, and a
+later call reads that file, so every stage of a replicate uses one draw. If a
+stage fails to converge for a replicate, its later stages are
 skipped (so a bad earlier fit is not chained forward).
 }
 \details{

@@ -4,7 +4,15 @@
 \alias{generate_bootstrap_samples}
 \title{Generate and persist bootstrap resampling weights}
 \usage{
-generate_bootstrap_samples(data, R, cluster = NULL, dir = NULL, seed = NULL)
+generate_bootstrap_samples(
+  data,
+  R,
+  cluster = NULL,
+  dir = NULL,
+  seed = NULL,
+  overwrite = FALSE,
+  id_var = NULL
+)
 }
 \arguments{
 \item{data}{Data frame used for estimation.}
@@ -19,10 +27,19 @@ is used (each row is its own cluster).}
 \code{bootstrap_samples.rds}). Created if it does not exist.}
 
 \item{seed}{Optional integer seed for reproducibility.}
+
+\item{overwrite}{If \code{FALSE} (default), the call stops when \code{dir} already
+holds a \code{bootstrap_samples.rds}, so that fits already estimated keep the
+samples they were drawn from. \code{TRUE} draws new samples and replaces the file.}
+
+\item{id_var}{Optional name of a column of \code{data} that identifies its rows
+(no missing and no repeated value). Stored in the object as \code{ids}.}
 }
 \value{
 A \code{factorana_boot_samples} list with \code{weights} (an integer
-\code{nrow(data)} x \code{R} matrix), and metadata (\code{R}, \code{nobs}, \code{n_clusters}).
+\code{nrow(data)} x \code{R} matrix, columns named by sample number), \code{ids} and
+\code{id_var} (\code{NULL} without \code{id_var}), and metadata (\code{R}, \code{nobs},
+\code{n_clusters}, \code{cluster}, \code{seed}).
 Invisibly returns the same object when \code{dir} is supplied.
 }
 \description{
@@ -31,6 +48,14 @@ replacement and records, for each replicate, the integer frequency weight of
 every row (the number of times its cluster was drawn). The weights are saved
 once so that the same replicate is reproducible across nodes and across
 restarts.
+}
+\details{
+All samples are held in one table, saved as one file: \code{weights} has one row
+per row of \code{data} and one column per bootstrap sample (named \code{"1"} to
+\code{"R"}), and a cell is the number of times that observation enters that
+sample. With \code{id_var} the object also stores the identifier of each row, and
+\code{\link[=bootstrap_fit_sample]{bootstrap_fit_sample()}} stops when the data it receives have other
+identifiers or another row order.
 }
 \seealso{
 \code{\link[=bootstrap_fit_sample]{bootstrap_fit_sample()}}, \code{\link[=collect_bootstrap]{collect_bootstrap()}}, \code{\link[=bootstrap_factorana]{bootstrap_factorana()}}

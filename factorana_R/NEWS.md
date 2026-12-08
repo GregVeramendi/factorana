@@ -1,3 +1,49 @@
+# factorana 1.8.6
+
+## Bug fixes
+
+* **Observation weights hold under adaptive quadrature.** The setup of adaptive
+  quadrature reset every observation weight to 1, so a model with `weights` in
+  `define_model_system()` and `factor_scores` in `estimate_model_rcpp()` was
+  estimated without its weights. The weights are now kept, in a single process
+  and on parallel workers. A weighted fit with adaptive quadrature equals the
+  fit on the expanded data, as it does at full quadrature. Fits at full
+  quadrature are unchanged.
+
+* **An ordered probit no longer reads past its last threshold.** For an
+  observation in the top category the likelihood read the parameter slot after
+  the last threshold of its model. The value was never used, so no likelihood,
+  gradient or estimate changes. When the ordered probit was the last model of
+  the system, that slot lay one element past the end of the parameter vector,
+  and the read could end the R session with a segmentation fault. The read has
+  been in the code since November 2025.
+
+* **`bootstrap_fit_sample()` accepts factor scores for all rows.** The function
+  estimates on the rows a sample draws. `factor_scores`, `factor_ses` and
+  `init_factor_scores` passed through `...` hold one row per row of `data`, and
+  the function now keeps the rows of the drawn observations. Such a call used
+  to stop with a size mismatch.
+
+## Changes
+
+* **The bootstrap samples are drawn once and saved as one table.**
+  `generate_bootstrap_samples(dir = )` writes `bootstrap_samples.rds`, whose
+  `weights` matrix has one row per observation and one column per sample
+  (named `"1"` to `"R"`), each cell the number of times the observation enters
+  the sample. The call stops when the directory already holds that file, and
+  `overwrite = TRUE` draws again. `bootstrap_factorana()` and
+  `bootstrap_factorana_multistage()` read the saved file in a later call on the
+  same directory and draw nothing, so a restarted run continues with the
+  samples of its finished fits. They stop when the saved samples do not fit the
+  call (number of rows, `R`, `cluster`, `seed` or `id_var`).
+
+* **`id_var` ties the samples to the rows of the data.**
+  `generate_bootstrap_samples(id_var = "id")` stores the identifier of each
+  row, and `bootstrap_fit_sample()` stops when the data it receives have other
+  identifiers or another row order. Both drivers take `id_var`. A
+  `factorana_boot_samples` object prints its size and the first rows and
+  columns of the table.
+
 # factorana 1.8.5
 
 ## New features
