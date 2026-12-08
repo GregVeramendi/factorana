@@ -17,7 +17,9 @@ estimate_model_rcpp(
   factor_ses = NULL,
   factor_vars = NULL,
   init_factor_scores = NULL,
-  checkpoint_file = NULL
+  checkpoint_file = NULL,
+  quasi_newton_start = FALSE,
+  quasi_newton_max_iter = NULL
 )
 }
 \arguments{
@@ -29,7 +31,7 @@ estimate_model_rcpp(
 
 \item{control}{Estimation control object from define_estimation_control()}
 
-\item{optimizer}{Optimizer to use (default "nloptr"):
+\item{optimizer}{Optimizer to use (default "nlminb"):
 \itemize{
 \item \code{"nloptr"} - L-BFGS via nloptr (gradient only, no Hessian)
 \item \code{"optim"} - L-BFGS-B via stats::optim (gradient only, no Hessian)
@@ -41,7 +43,8 @@ estimate_model_rcpp(
 
 \item{verbose}{Whether to print progress (default TRUE). With
 \code{optimizer = "nlminb"} the log has one line per iteration with the
-log-likelihood and the largest absolute gradient.}
+log-likelihood and the largest absolute gradient. The lines of a
+quasi-Newton first phase start with "Quasi-Newton iteration".}
 
 \item{max_restarts}{Maximum number of eigenvector-based restarts for escaping
 saddle points (default 5). Set to 0 to disable.}
@@ -63,15 +66,36 @@ scores can improve Stage 2 initialization. (default NULL)}
 
 \item{checkpoint_file}{Path to file for saving checkpoint parameters during
 optimization. When specified, parameters are saved each time the Hessian is
-evaluated at a point with improved likelihood. Useful for long-running
+evaluated at a point with improved likelihood, and at each iteration of a
+quasi-Newton first phase. Useful for long-running
 estimations that may need to be restarted. The file contains parameter names
 and values as CSV with metadata headers, and it is replaced in one step, so
 a run stopped while saving leaves the previous checkpoint. Read it with
 \code{\link[=read_checkpoint]{read_checkpoint()}} and pass its parameters as \code{init_params} to
 restart. (default NULL = no checkpointing)}
+
+\item{quasi_newton_start}{If \code{TRUE}, \code{nlminb} runs in two phases.
+The first phase uses the analytical gradient and the quasi-Newton
+approximation of the Hessian that \code{nlminb} builds from successive
+gradients, so it evaluates no Hessian. The second phase starts at the point
+the first phase reached and uses the analytical Hessian, as
+\code{optimizer = "nlminb"} does on its own. Convergence is that of the
+second phase. Intended for models in which one Hessian evaluation costs as
+much as many gradient evaluations. Requires \code{optimizer = "nlminb"}.
+(default FALSE)}
+
+\item{quasi_newton_max_iter}{Largest number of iterations of the first phase
+(default NULL: the limits of the second phase, 10000 iterations and 5000
+function evaluations). The first phase otherwise stops by the convergence
+tests of \code{nlminb} at their default tolerances.}
 }
 \value{
 List with parameter estimates, standard errors, log-likelihood, etc.
+\code{hessian_evaluations} is the number of Hessian evaluations of the
+call. With \code{quasi_newton_start = TRUE}, \code{iterations} and
+\code{evaluations} describe the second phase, and \code{quasi_newton}
+holds the iterations, evaluations, convergence code, message,
+log-likelihood and seconds of the first phase.
 }
 \description{
 This function estimates a factor model by optimizing the likelihood using
@@ -85,6 +109,12 @@ only use the gradient and approximate the Hessian from gradient history.
 When optimization fails to converge (possibly at a saddle point), the function
 will attempt to escape by moving in the direction of negative Hessian eigenvalues.
 This is controlled by the \code{max_restarts} parameter.
+
+A Hessian is evaluated once per point. The standard errors reuse the Hessian
+that \code{nlminb} evaluated at the estimates, and with \code{verbose = TRUE}
+the first iteration reuses the Hessian of the timing benchmark. With
+\code{quasi_newton_start = TRUE} the benchmark does not time the Hessian, and
+the log reports the time of the first evaluation in the second phase.
 }
 \examples{
 \donttest{

@@ -22,6 +22,10 @@ print.factorana_result <- function(x, digits = 4, ...) {
   converged <- (x$convergence == 0)
   cat("Convergence: ", if (converged) "Yes" else "No", "\n")
   cat("Optimizer:   ", x$optimizer, "\n")
+  if (!is.null(x$quasi_newton)) {
+    cat("Phases:      ", sprintf("quasi-Newton %d iterations, Newton %d iterations",
+                                 x$quasi_newton$iterations, x$iterations), "\n")
+  }
   cat("Log-lik:     ", format(round(x$loglik, digits), nsmall = digits), "\n")
   cat("Parameters:  ", length(x$estimates), "\n")
   if (!is.null(x$quadrature)) cat("Quadrature:  ", .quadrature_label(x$quadrature), "\n")

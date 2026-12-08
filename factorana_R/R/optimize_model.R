@@ -1139,7 +1139,7 @@ print_adaptive_quadrature_summary <- function(factor_ses, factor_vars, threshold
 #' @param data Data frame containing all variables
 #' @param init_params Initial parameter values (optional)
 #' @param control Estimation control object from define_estimation_control()
-#' @param optimizer Optimizer to use (default "nloptr"):
+#' @param optimizer Optimizer to use (default "nlminb"):
 #'   \itemize{
 #'     \item \code{"nloptr"} - L-BFGS via nloptr (gradient only, no Hessian)
 #'     \item \code{"optim"} - L-BFGS-B via stats::optim (gradient only, no Hessian)
@@ -1149,7 +1149,8 @@ print_adaptive_quadrature_summary <- function(factor_ses, factor_vars, threshold
 #' @param parallel Whether to use parallel computation (default TRUE)
 #' @param verbose Whether to print progress (default TRUE). With
 #'   \code{optimizer = "nlminb"} the log has one line per iteration with the
-#'   log-likelihood and the largest absolute gradient.
+#'   log-likelihood and the largest absolute gradient. The lines of a
+#'   quasi-Newton first phase start with "Quasi-Newton iteration".
 #' @param max_restarts Maximum number of eigenvector-based restarts for escaping
 #'   saddle points (default 5). Set to 0 to disable.
 #' @param factor_scores Matrix (n_obs x n_factors) of factor score estimates from
@@ -1165,12 +1166,26 @@ print_adaptive_quadrature_summary <- function(factor_ses, factor_vars, threshold
 #'   scores can improve Stage 2 initialization. (default NULL)
 #' @param checkpoint_file Path to file for saving checkpoint parameters during
 #'   optimization. When specified, parameters are saved each time the Hessian is
-#'   evaluated at a point with improved likelihood. Useful for long-running
+#'   evaluated at a point with improved likelihood, and at each iteration of a
+#'   quasi-Newton first phase. Useful for long-running
 #'   estimations that may need to be restarted. The file contains parameter names
 #'   and values as CSV with metadata headers, and it is replaced in one step, so
 #'   a run stopped while saving leaves the previous checkpoint. Read it with
 #'   [read_checkpoint()] and pass its parameters as \code{init_params} to
 #'   restart. (default NULL = no checkpointing)
+#' @param quasi_newton_start If \code{TRUE}, \code{nlminb} runs in two phases.
+#'   The first phase uses the analytical gradient and the quasi-Newton
+#'   approximation of the Hessian that \code{nlminb} builds from successive
+#'   gradients, so it evaluates no Hessian. The second phase starts at the point
+#'   the first phase reached and uses the analytical Hessian, as
+#'   \code{optimizer = "nlminb"} does on its own. Convergence is that of the
+#'   second phase. Intended for models in which one Hessian evaluation costs as
+#'   much as many gradient evaluations. Requires \code{optimizer = "nlminb"}.
+#'   (default FALSE)
+#' @param quasi_newton_max_iter Largest number of iterations of the first phase
+#'   (default NULL: the limits of the second phase, 10000 iterations and 5000
+#'   function evaluations). The first phase otherwise stops by the convergence
+#'   tests of \code{nlminb} at their default tolerances.
 #'
 #' @details
 #' For maximum efficiency, use \code{optimizer = "nlminb"} or \code{optimizer = "trust"}
@@ -1181,7 +1196,18 @@ print_adaptive_quadrature_summary <- function(factor_ses, factor_vars, threshold
 #' will attempt to escape by moving in the direction of negative Hessian eigenvalues.
 #' This is controlled by the \code{max_restarts} parameter.
 #'
+#' A Hessian is evaluated once per point. The standard errors reuse the Hessian
+#' that \code{nlminb} evaluated at the estimates, and with \code{verbose = TRUE}
+#' the first iteration reuses the Hessian of the timing benchmark. With
+#' \code{quasi_newton_start = TRUE} the benchmark does not time the Hessian, and
+#' the log reports the time of the first evaluation in the second phase.
+#'
 #' @return List with parameter estimates, standard errors, log-likelihood, etc.
+#'   \code{hessian_evaluations} is the number of Hessian evaluations of the
+#'   call. With \code{quasi_newton_start = TRUE}, \code{iterations} and
+#'   \code{evaluations} describe the second phase, and \code{quasi_newton}
+#'   holds the iterations, evaluations, convergence code, message,
+#'   log-likelihood and seconds of the first phase.
 #' @examples
 #' \donttest{
 #' # Simulate a simple one-factor model with two linear indicators
@@ -1215,7 +1241,9 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
                                 factor_scores = NULL, factor_ses = NULL,
                                 factor_vars = NULL,
                                 init_factor_scores = NULL,
-                                checkpoint_file = NULL) {
+                                checkpoint_file = NULL,
+                                quasi_newton_start = FALSE,
+                                quasi_newton_max_iter = NULL) {
 
   # WORKAROUND: Deep copy model_system to avoid C++ reuse bug
   # Use serialize/unserialize for true deep copy
@@ -1230,6 +1258,24 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
   # Default control if not provided
   if (is.null(control)) {
     control <- define_estimation_control()
+  }
+
+  # Quasi-Newton first phase of nlminb
+  if (!is.logical(quasi_newton_start) || length(quasi_newton_start) != 1L || is.na(quasi_newton_start)) {
+    stop("'quasi_newton_start' must be TRUE or FALSE")
+  }
+  if (quasi_newton_start && !identical(optimizer, "nlminb")) {
+    stop("quasi_newton_start = TRUE requires optimizer = \"nlminb\"")
+  }
+  if (!is.null(quasi_newton_max_iter)) {
+    if (!is.numeric(quasi_newton_max_iter) || length(quasi_newton_max_iter) != 1L ||
+        is.na(quasi_newton_max_iter) || quasi_newton_max_iter < 1 ||
+        quasi_newton_max_iter != round(quasi_newton_max_iter)) {
+      stop("'quasi_newton_max_iter' must be a positive whole number")
+    }
+    if (!quasi_newton_start) {
+      stop("'quasi_newton_max_iter' is used only with quasi_newton_start = TRUE")
+    }
   }
 
   # Print version info
@@ -1598,6 +1644,15 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
     }
   }
 
+  # The last Hessian evaluated (packed upper triangle of the log-likelihood Hessian) and the
+  # point it belongs to, so that no point has its Hessian evaluated twice: the benchmark and the
+  # first iteration share one, and so do the last iteration and the standard errors.
+  hess_env <- new.env(parent = emptyenv())
+  hess_env$par <- NULL
+  hess_env$packed <- NULL
+  hess_env$n_evals <- 0L
+  hess_env$report_time <- FALSE
+
   # Benchmark likelihood/gradient/Hessian computation before optimization
   # NOTE: C++ functions expect FREE params only (not full params)
   if (verbose) {
@@ -1632,25 +1687,38 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
       }
     })[3]
 
-    # Benchmark Hessian
-    t_hess <- system.time({
-      if (!is.null(cl)) {
-        hess_parts <- parallel::clusterEvalQ(cl, {
-          result <- evaluate_likelihood_cpp(.fm_ptr, init_params,
+    # Benchmark Hessian. The quasi-Newton first phase needs no Hessian at the starting point,
+    # so the evaluation is left to the second phase, which reports its time.
+    if (!quasi_newton_start) {
+      t_hess <- system.time({
+        if (!is.null(cl)) {
+          hess_parts <- parallel::clusterEvalQ(cl, {
+            result <- evaluate_likelihood_cpp(.fm_ptr, init_params,
+                                             compute_gradient = FALSE,
+                                             compute_hessian = TRUE)
+            result$hessian
+          })
+          bench_hess <- Reduce(`+`, hess_parts)
+        } else {
+          result <- evaluate_likelihood_cpp(fm_ptrs[[1]], init_params,
                                            compute_gradient = FALSE,
                                            compute_hessian = TRUE)
-          result$hessian
-        })
-      } else {
-        result <- evaluate_likelihood_cpp(fm_ptrs[[1]], init_params,
-                                         compute_gradient = FALSE,
-                                         compute_hessian = TRUE)
-      }
-    })[3]
+          bench_hess <- result$hessian
+        }
+      })[3]
+      # nlminb asks for the Hessian at this point in its first iteration
+      hess_env$par <- unname(init_params)
+      hess_env$packed <- bench_hess
+      hess_env$n_evals <- hess_env$n_evals + 1L
+    }
 
     message(sprintf("  Log-likelihood:  %.3f sec", t_loglik))
     message(sprintf("  Gradient:        %.3f sec", t_grad))
-    message(sprintf("  Hessian:         %.3f sec", t_hess))
+    if (quasi_newton_start) {
+      message("  Hessian:         timed at its first evaluation, in the second phase")
+    } else {
+      message(sprintf("  Hessian:         %.3f sec", t_hess))
+    }
     message(sprintf("  Initial loglik:  %.4f", loglik_test))
     message("")
   }
@@ -1675,6 +1743,61 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
   checkpoint_env$n_checkpoints <- 0
   # Iteration log: gradient evaluations since the optimizer started
   checkpoint_env$iteration <- 0L
+  # TRUE while nlminb runs its quasi-Newton first phase (quasi_newton_start = TRUE)
+  checkpoint_env$quasi_newton <- FALSE
+
+  # Save the parameters to checkpoint_file when params_free is the best point so far.
+  # announce = FALSE saves without a log line.
+  save_checkpoint <- function(params_free, announce = TRUE) {
+    if (is.null(checkpoint_file) || is.null(checkpoint_env$best_params_free)) return(invisible(FALSE))
+    # Check if current params are at or near the best
+    params_match <- isTRUE(all.equal(params_free, checkpoint_env$best_params_free,
+                                      tolerance = 1e-10))
+    if (!params_match) return(invisible(FALSE))
+
+    # Reconstruct full parameter vector from free parameters
+    params_full_checkpoint <- full_init_params  # Start with initial full params
+    params_full_checkpoint[param_constraints$free_idx] <- params_free
+    params_full_checkpoint <- apply_equality_constraints(params_full_checkpoint)
+
+    # Save checkpoint with parameter names
+    checkpoint_data <- data.frame(
+      parameter = param_names,
+      value = params_full_checkpoint,
+      stringsAsFactors = FALSE
+    )
+
+    # Add metadata
+    checkpoint_header <- sprintf(
+      "# Checkpoint saved: %s\n# Log-likelihood: %.8f\n# Checkpoint: %d\n",
+      format(Sys.time(), "%Y-%m-%d %H:%M:%S"),
+      checkpoint_env$best_loglik,
+      checkpoint_env$n_checkpoints + 1
+    )
+
+    # Write to a temporary file and rename it, so that a run stopped during the
+    # write leaves the previous checkpoint in place
+    tryCatch({
+      checkpoint_tmp <- paste0(checkpoint_file, ".tmp")
+      con <- file(checkpoint_tmp, "w")
+      writeLines(checkpoint_header, con)
+      utils::write.csv(checkpoint_data, con, row.names = FALSE)
+      close(con)
+      if (!file.rename(checkpoint_tmp, checkpoint_file)) {
+        stop("could not rename ", checkpoint_tmp)
+      }
+      checkpoint_env$n_checkpoints <- checkpoint_env$n_checkpoints + 1
+      if (verbose && announce) {
+        message(sprintf("  [Checkpoint %d saved: LL=%.4f]",
+                       checkpoint_env$n_checkpoints, checkpoint_env$best_loglik))
+      }
+    }, error = function(e) {
+      if (verbose) {
+        message(sprintf("  [Warning: Failed to save checkpoint: %s]", e$message))
+      }
+    })
+    invisible(TRUE)
+  }
 
   # Define objective function (operates on free parameters only)
   objective_fn <- function(params_free) {
@@ -1731,11 +1854,16 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
     # moves to, so its gradient evaluations count its iterations, and the evaluation
     # returns the log-likelihood of that point.
     if (verbose && optimizer == "nlminb") {
-      message(sprintf("  Iteration %d: loglik = %.4f, max |gradient| = %.3e, %.1f min",
+      message(sprintf("  %s %d: loglik = %.4f, max |gradient| = %.3e, %.1f min",
+                      if (checkpoint_env$quasi_newton) "Quasi-Newton iteration" else "Iteration",
                       checkpoint_env$iteration, loglik_here, max(abs(grad_free)),
                       as.numeric(difftime(Sys.time(), optimization_start_time, units = "mins"))))
     }
     checkpoint_env$iteration <- checkpoint_env$iteration + 1L
+
+    # The quasi-Newton phase evaluates no Hessian, so its checkpoints are saved here, at
+    # each point nlminb moves to. The iteration line above is their log.
+    if (checkpoint_env$quasi_newton) save_checkpoint(params_free, announce = FALSE)
 
     # C++ returns gradient for free parameters only, already extracted
     # Return negative for minimization
@@ -1747,22 +1875,36 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
     # C++ expects only FREE params (it has fixed values stored internally)
     # C++ returns Hessian for free params only
 
-    if (!is.null(cl)) {
-      # Parallel evaluation: aggregate Hessians
-      parallel::clusterExport(cl, "params_free", envir = environment())
-      hess_parts <- parallel::clusterEvalQ(cl, {
-        result <- evaluate_likelihood_cpp(.fm_ptr, params_free,
+    if (!is.null(hess_env$packed) && identical(unname(params_free), hess_env$par)) {
+      # Already evaluated at this point
+      hess <- hess_env$packed
+    } else {
+      t_hess_eval <- Sys.time()
+      if (!is.null(cl)) {
+        # Parallel evaluation: aggregate Hessians
+        parallel::clusterExport(cl, "params_free", envir = environment())
+        hess_parts <- parallel::clusterEvalQ(cl, {
+          result <- evaluate_likelihood_cpp(.fm_ptr, params_free,
+                                           compute_gradient = FALSE,
+                                           compute_hessian = TRUE)
+          result$hessian
+        })
+        # Aggregate Hessian matrices (they're upper triangles, addition is correct)
+        hess <- Reduce(`+`, hess_parts)
+      } else {
+        result <- evaluate_likelihood_cpp(fm_ptrs[[1]], params_free,
                                          compute_gradient = FALSE,
                                          compute_hessian = TRUE)
-        result$hessian
-      })
-      # Aggregate Hessian matrices (they're upper triangles, addition is correct)
-      hess <- Reduce(`+`, hess_parts)
-    } else {
-      result <- evaluate_likelihood_cpp(fm_ptrs[[1]], params_free,
-                                       compute_gradient = FALSE,
-                                       compute_hessian = TRUE)
-      hess <- result$hessian
+        hess <- result$hessian
+      }
+      hess_env$par <- unname(params_free)
+      hess_env$packed <- hess
+      hess_env$n_evals <- hess_env$n_evals + 1L
+      if (verbose && hess_env$report_time) {
+        message(sprintf("  Hessian:         %.3f sec (first evaluation)",
+                        as.numeric(difftime(Sys.time(), t_hess_eval, units = "secs"))))
+        hess_env$report_time <- FALSE
+      }
     }
 
     # C++ returns Hessian as upper triangle vector for FREE params
@@ -1803,54 +1945,7 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
     }
 
     # Checkpointing: save parameters when Hessian is evaluated at best point
-    if (!is.null(checkpoint_file) && !is.null(checkpoint_env$best_params_free)) {
-      # Check if current params are at or near the best
-      params_match <- isTRUE(all.equal(params_free, checkpoint_env$best_params_free,
-                                        tolerance = 1e-10))
-      if (params_match) {
-        # Reconstruct full parameter vector from free parameters
-        params_full_checkpoint <- full_init_params  # Start with initial full params
-        params_full_checkpoint[param_constraints$free_idx] <- params_free
-        params_full_checkpoint <- apply_equality_constraints(params_full_checkpoint)
-
-        # Save checkpoint with parameter names
-        checkpoint_data <- data.frame(
-          parameter = param_names,
-          value = params_full_checkpoint,
-          stringsAsFactors = FALSE
-        )
-
-        # Add metadata
-        checkpoint_header <- sprintf(
-          "# Checkpoint saved: %s\n# Log-likelihood: %.8f\n# Checkpoint: %d\n",
-          format(Sys.time(), "%Y-%m-%d %H:%M:%S"),
-          checkpoint_env$best_loglik,
-          checkpoint_env$n_checkpoints + 1
-        )
-
-        # Write to a temporary file and rename it, so that a run stopped during the
-        # write leaves the previous checkpoint in place
-        tryCatch({
-          checkpoint_tmp <- paste0(checkpoint_file, ".tmp")
-          con <- file(checkpoint_tmp, "w")
-          writeLines(checkpoint_header, con)
-          utils::write.csv(checkpoint_data, con, row.names = FALSE)
-          close(con)
-          if (!file.rename(checkpoint_tmp, checkpoint_file)) {
-            stop("could not rename ", checkpoint_tmp)
-          }
-          checkpoint_env$n_checkpoints <- checkpoint_env$n_checkpoints + 1
-          if (verbose) {
-            message(sprintf("  [Checkpoint %d saved: LL=%.4f]",
-                           checkpoint_env$n_checkpoints, checkpoint_env$best_loglik))
-          }
-        }, error = function(e) {
-          if (verbose) {
-            message(sprintf("  [Warning: Failed to save checkpoint: %s]", e$message))
-          }
-        })
-      }
-    }
+    save_checkpoint(params_free)
 
     return(-hess_mat_free)  # Negative for minimization
   }
@@ -1911,7 +2006,48 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
       ))
 
     } else if (optimizer == "nlminb") {
-      if (verbose_opt) message("  Using analytical gradient and Hessian")
+      quasi_newton_info <- NULL
+      if (quasi_newton_start && length(start_params) > 0) {
+        # First phase: the same nlminb call without the Hessian. nlminb then keeps a
+        # quasi-Newton approximation that it updates from successive gradients.
+        if (verbose_opt) message("  Phase 1: quasi-Newton, analytical gradient, no Hessian evaluation")
+        qn_control <- list(trace = 0, eval.max = 5000, iter.max = 10000)
+        if (!is.null(quasi_newton_max_iter)) qn_control$iter.max <- quasi_newton_max_iter
+        checkpoint_env$quasi_newton <- TRUE
+        qn_start_time <- Sys.time()
+        qn_result <- tryCatch(
+          stats::nlminb(
+            start = start_params,
+            objective = objective_fn,
+            gradient = gradient_fn,
+            lower = param_constraints$lower_bounds_free,
+            upper = param_constraints$upper_bounds_free,
+            control = qn_control
+          ),
+          finally = {
+            checkpoint_env$quasi_newton <- FALSE
+          }
+        )
+        quasi_newton_info <- list(
+          iterations = qn_result$iterations,
+          evaluations = qn_result$evaluations,
+          convergence = qn_result$convergence,
+          message = qn_result$message,
+          loglik = -qn_result$objective,
+          seconds = as.numeric(difftime(Sys.time(), qn_start_time, units = "secs"))
+        )
+        if (verbose_opt) {
+          message(sprintf("  Phase 1 ended after %d iterations and %.1f seconds: loglik = %.4f (%s)",
+                          quasi_newton_info$iterations, quasi_newton_info$seconds,
+                          quasi_newton_info$loglik, quasi_newton_info$message))
+          message("  Phase 2: Newton from that point, analytical gradient and Hessian")
+        }
+        start_params <- qn_result$par
+        checkpoint_env$iteration <- 0L
+        hess_env$report_time <- TRUE
+      } else if (verbose_opt) {
+        message("  Using analytical gradient and Hessian")
+      }
 
       opt_result <- stats::nlminb(
         start = start_params,
@@ -1933,7 +2069,8 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
         value = opt_result$objective,
         convergence = opt_result$convergence,
         iterations = opt_result$iterations,
-        evaluations = opt_result$evaluations
+        evaluations = opt_result$evaluations,
+        quasi_newton = quasi_newton_info
       ))
 
     } else if (optimizer == "trust") {
@@ -2043,9 +2180,13 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
 
   # Compute Hessian for standard errors
   # C++ expects FREE params only
-  if (verbose) message("Computing Hessian for standard errors...")
-
-  if (!is.null(cl)) {
+  if (!is.null(hess_env$packed) && identical(unname(estimates_free), hess_env$par)) {
+    # The optimizer evaluated the Hessian at the estimates in its last iteration
+    if (verbose) message("Standard errors from the Hessian evaluated at the estimates in the last iteration...")
+    hessian <- hess_env$packed
+  } else if (!is.null(cl)) {
+    if (verbose) message("Computing Hessian for standard errors...")
+    hess_env$n_evals <- hess_env$n_evals + 1L
     parallel::clusterExport(cl, "estimates_free", envir = environment())
     hess_parts <- parallel::clusterEvalQ(cl, {
       result <- evaluate_likelihood_cpp(.fm_ptr, estimates_free,
@@ -2056,6 +2197,8 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
     # Aggregate Hessian matrices (they're upper triangles, addition is correct)
     hessian <- Reduce(`+`, hess_parts)
   } else {
+    if (verbose) message("Computing Hessian for standard errors...")
+    hess_env$n_evals <- hess_env$n_evals + 1L
     result <- evaluate_likelihood_cpp(fm_ptrs[[1]], estimates_free,
                                      compute_gradient = TRUE,
                                      compute_hessian = TRUE)
@@ -2269,6 +2412,9 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
     n_restarts = n_restarts_used,
     iterations = opt_result$iterations,
     evaluations = opt_result$evaluations,
+    # Hessian evaluations of the whole call, and the first phase of quasi_newton_start = TRUE
+    hessian_evaluations = hess_env$n_evals,
+    quasi_newton = opt_result$quasi_newton,
     optimization_time = optimization_time_secs,
     model_system = model_system,
     optimizer = optimizer,

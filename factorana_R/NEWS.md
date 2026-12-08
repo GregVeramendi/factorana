@@ -1,3 +1,38 @@
+# factorana 1.8.5
+
+## New features
+
+* **`nlminb` can start with a quasi-Newton phase.**
+  `estimate_model_rcpp(quasi_newton_start = TRUE)` runs `nlminb` in two
+  phases. The first phase uses the analytical gradient and the quasi-Newton
+  approximation of the Hessian that `nlminb` builds from successive gradients,
+  so it evaluates no Hessian. The second phase starts at the point the first
+  one reached and uses the analytical Hessian, as `optimizer = "nlminb"` does
+  on its own, and the result reports its convergence code. The option is for
+  models in which one Hessian evaluation costs as much as many gradient
+  evaluations. `quasi_newton_max_iter` caps the iterations of the first phase,
+  which otherwise runs under the limits and the default tolerances of the
+  second.
+
+  The log numbers the iterations of each phase ("Quasi-Newton iteration",
+  then "Iteration"), and the checkpoint file is saved at each iteration of the
+  first phase. The result holds the first phase in `quasi_newton`: iterations,
+  evaluations, convergence code, message, log-likelihood and seconds.
+  `iterations` and `evaluations` describe the second phase. With this option
+  the benchmark of the evaluation times leaves out the Hessian, and the log
+  gives the time of the first Hessian evaluation of the second phase.
+
+## Changes
+
+* **A Hessian is evaluated once per point.** `nlminb` evaluates the Hessian at
+  the estimates in its last iteration, and the standard errors now use that
+  Hessian. With `verbose = TRUE` the first iteration uses the Hessian of the
+  benchmark, which is evaluated at the starting values. A run of `nlminb`
+  therefore evaluates one Hessian fewer than before, and two fewer with the
+  log on. When the last Hessian of the optimizer belongs to another point, the
+  standard errors evaluate it at the estimates as before. The result holds
+  the number of Hessian evaluations of the call in `hessian_evaluations`.
+
 # factorana 1.8.4
 
 ## Changes
