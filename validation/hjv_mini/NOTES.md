@@ -594,3 +594,55 @@ sockets; MPI: `MPI_Bcast` + `MPI_Reduce`, shared memory).
   `bin/prob_hjv.cc` and defines the `sgpa9` thresholds {0, 0.5, 1.0} for `endogenous_bins`. The simulation call still
   needs the `Detailsim` list and the `SetSimModelOrder` list of that file, `index_var = "lopnr"`, a model system built
   from components defined after the declarations were added, and data with -9999 recoded to `NA`.
+
+## T11 (November 30, 2026): a quasi-Newton start for `nlminb` (`run_t11.sh`, `t11_qn_timing.R`)
+- Why: in the production runs one analytical Hessian costs as much as 2,011 gradients in Stage 3 (4177.434 / 2.077) and
+  2,793 gradients in Stage 6 (8034.643 / 2.877), and `nlminb` with a Hessian evaluates one per iteration. factorana 1.8.5
+  adds `estimate_model_rcpp(quasi_newton_start = TRUE)`: phase 1 is `nlminb` with the analytical gradient and no
+  `hessian` argument (PORT then keeps its own quasi-Newton approximation), phase 2 is the usual `nlminb` with the
+  analytical Hessian from the point phase 1 reached. Same bounds, same iteration and evaluation limits, default
+  tolerances in both phases.
+- 1.8.5 also evaluates a Hessian once per point in every `nlminb` run: the first iteration reuses the benchmark Hessian
+  (log on) and the standard errors reuse the Hessian of the last iteration. A plain run with g gradient evaluations
+  evaluated g + 2 Hessians in 1.8.4 with the log on and evaluates g now.
+- Setup: 8 cores, `verbose = TRUE`, wall time of the whole call, one run per cell. The library is an `R CMD INSTALL`
+  (-O2) build of the 1.8.5 source in a scratch directory (`R/optimize_model.R` and `R/print_results.R` identical to the
+  working tree, checked with `cmp`). The logs show "1.8.4" because `DESCRIPTION` was bumped after that build. The
+  machine was not idle (the user's own R session and a browser were running), and the per-evaluation times of the two
+  runs of a case differ by up to 20 percent (`s1_20000`: log-likelihood 1.119 s against 0.896 s).
+- Cases: `s3a_20000` is the education stage with adaptive quadrature (posterior-mode scores, threshold 0.5) at
+  N = 20,000. `s3_5000` is the education stage at full quadrature, N = 5,000. `s1_20000` is the measurement system from
+  the default start values at N = 20,000. `s5t3_2000` is the joint final stage with 3 types at N = 2,000.
+
+| Case | Free | L, G, H per evaluation (s) | H / G | Plain `nlminb`: iterations, Hessians, wall | Quasi-Newton start: phase 1 iterations (f, g), phase 1 time, Newton iterations, Hessians, wall | Wall ratio |
+|---|---|---|---|---|---|---|
+| `s3a_20000` | 176 | 0.030, 0.050, 0.736 | 14.7 | 6, 7, 8.3 s | 303 (317, 304), 26.5 s, 1, 2, 30.4 s | 3.66 |
+| `s3_5000` | 176 | 0.464, 0.759, 10.870 | 14.3 | 6, 7, 86.5 s | 340 (361, 341), 431.9 s, 1, 2, 459.1 s | 5.31 |
+| `s1_20000` | 96 | 1.119, 1.625, 12.023 | 7.4 | 13, 13, 202.2 s | 687 (716, 688), 1579.5 s, 1, 2, 1611.9 s | 7.97 |
+| `s5t3_2000` | 244 | 0.569, 1.026, 27.080 | 26.4 | 15, 16, 468.3 s | 506 (585, 507), 895.5 s, 1, 2, 990.8 s | 2.12 |
+
+- Same optimum in all four cases. Every fit has convergence 0. The log-likelihoods agree to the six printed decimals,
+  the estimates differ by at most 1.64e-06 standard errors (`s5t3_2000`), and the standard errors differ by at most
+  1.39e-06 in relative terms. Phase 1 ended with "relative convergence (4)" in every case, within 8e-06 log-likelihood
+  units of the optimum, so phase 2 took one Newton step and two Hessians (at its start point and at the point after the
+  step, which also gives the standard errors).
+- On the mini model the quasi-Newton start is slower, by a factor of 2.12 to 7.97, because a Hessian costs only 7 to 26
+  gradients there. The break-even is the Hessian cost at which the extra function and gradient evaluations equal the
+  Hessians saved: 97, 111, 105 and 58 gradients in the four cases (for `s3_5000`: 356 extra function evaluations at
+  0.464 s plus 336 extra gradients at 0.759 s is 420.2 s, over 5 Hessians saved is 84.0 s, or 111 gradients). The
+  production ratios of 2,011 and 2,793 are 18 to 48 times those break-even values.
+- The mini-model counts at the production per-evaluation times (an illustration, since the counts of a production stage
+  are not measured). Stage 3 with the `s3_5000` counts: plain 7 x (0.592 + 2.077 + 4177.434) = 29,261 s (8.13 hours),
+  quasi-Newton start 361 x 0.592 + 341 x 2.077 + 2 x 4180.103 = 9,282 s (2.58 hours). Stage 6 with the same counts: 56,268 s
+  (15.63 hours) against 17,327 s (4.81 hours). Stage 6 with the `s5t3_2000` counts: 128,615 s (35.73 hours) against
+  17,972 s (4.99 hours).
+- What is not measured: the number of quasi-Newton iterations at production size. The mini cases need 1.7 to 7.2
+  iterations per free parameter (303 / 176 to 687 / 96), and the count does not follow the number of free parameters
+  (the 96-parameter measurement system needs the most). Phase 1 is bounded by the 5,000 function evaluations of the
+  existing limit, which is at most 13,345 s in Stage 3 (5,000 x 2.669, the cost of 3.19 Hessians) and 18,120 s in
+  Stage 6 (5,000 x 3.624, the cost of 2.26 Hessians). At the limit phase 2 starts from the point reached.
+- Shape of phase 1. In the two education cases the log-likelihood is within 0.01 of the optimum after 178 and 185
+  iterations, and the remaining 125 and 155 iterations bring it to the default tolerance. The measurement system is
+  the hard case for the quasi-Newton update: it is more than 10 log-likelihood units below the optimum until iteration 589 of 687.
+  `quasi_newton_max_iter` caps phase 1 for a user who wants to hand over earlier.
+- Files: `results/t11/<case>_<mode>.log` and `.rds`, `results/t11/t11_fits.csv`, `results/t11_run.log`.
