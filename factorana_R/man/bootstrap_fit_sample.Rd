@@ -53,11 +53,18 @@ simply re-runs the missing samples. This is the unit of work to scatter
 across a compute cluster (one array-job task per \code{sample_id}).
 }
 \details{
-Rows whose bootstrap weight is zero are dropped, and the remaining rows are
-given their integer frequency weight via \code{model_system$weights}. For a
+Rows whose bootstrap weight is zero are dropped, and each remaining row is
+weighted by its integer frequency. When the model has a weight variable
+(\code{define_model_system(weights = )}), the weight of a row is its frequency
+times that variable, as in the legacy likelihood, which multiplies the
+contribution of an observation by both. For a
 multi-stage workflow, set \code{model_system$previous_stage} (built from this
 sample's previous-stage fit) before calling, so each replicate chains on its
 own earlier stage.
+
+The saved fit carries \code{bootstrap_sample_id} and \code{bootstrap_model_weights},
+the name of the weight variable of the model (\code{NA} for a model without one).
+Its \code{model_system$weights} names the temporary column \code{weight_col}.
 }
 \seealso{
 \code{\link[=generate_bootstrap_samples]{generate_bootstrap_samples()}}, \code{\link[=collect_bootstrap]{collect_bootstrap()}}

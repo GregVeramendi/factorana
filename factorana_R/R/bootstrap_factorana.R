@@ -18,6 +18,10 @@
 # existing per-observation weight machinery (model_system$weights). A cluster
 # drawn k times simply gets weight k on its rows, which sidesteps any
 # duplicate-id bookkeeping.
+#
+# A model with a weight variable of its own (define_model_system(weights = )) keeps it:
+# the weight of a row in the fit of a sample is its frequency times that variable, and the
+# simulation of the sample draws a row in proportion to the same product.
 
 #' Generate and persist bootstrap resampling weights
 #'
@@ -154,11 +158,18 @@ bootstrap_samples_of_dir <- function(data, R, cluster, dir, seed, id_var = NULL)
 #' simply re-runs the missing samples. This is the unit of work to scatter
 #' across a compute cluster (one array-job task per `sample_id`).
 #'
-#' Rows whose bootstrap weight is zero are dropped, and the remaining rows are
-#' given their integer frequency weight via `model_system$weights`. For a
+#' Rows whose bootstrap weight is zero are dropped, and each remaining row is
+#' weighted by its integer frequency. When the model has a weight variable
+#' (`define_model_system(weights = )`), the weight of a row is its frequency
+#' times that variable, as in the legacy likelihood, which multiplies the
+#' contribution of an observation by both. For a
 #' multi-stage workflow, set `model_system$previous_stage` (built from this
 #' sample's previous-stage fit) before calling, so each replicate chains on its
 #' own earlier stage.
+#'
+#' The saved fit carries `bootstrap_sample_id` and `bootstrap_model_weights`,
+#' the name of the weight variable of the model (`NA` for a model without one).
+#' Its `model_system$weights` names the temporary column `weight_col`.
 #'
 #' @param model_system A `model_system` (already carrying `previous_stage` for
 #'   this sample if estimating a later stage).
@@ -197,7 +208,18 @@ bootstrap_fit_sample <- function(model_system, data, samples, sample_id,
   w <- bootstrap_sample_frequencies(samples, sample_id, data)
   keep <- w > 0L
   data_b <- data[keep, , drop = FALSE]
-  data_b[[weight_col]] <- w[keep]
+  # The weight of a row is its frequency in the sample, times the weight variable of the
+  # model when it has one.
+  model_weights <- model_system$weights
+  w_b <- w[keep]
+  if (!is.null(model_weights)) {
+    if (!model_weights %in% colnames(data)) {
+      stop("bootstrap_fit_sample: the weight variable '", model_weights,
+           "' of the model is not a column of `data`.")
+    }
+    w_b <- w_b * data_b[[model_weights]]
+  }
+  data_b[[weight_col]] <- w_b
 
   ms_b <- model_system
   ms_b$weights <- weight_col
@@ -218,6 +240,9 @@ bootstrap_fit_sample <- function(model_system, data, samples, sample_id,
 
   fit <- do.call(estimate_model_rcpp, c(list(ms_b, data_b, control = control), dots))
   fit$bootstrap_sample_id <- sample_id
+  # `fit$model_system$weights` names the temporary column. The weight variable of the
+  # model is kept here, for the simulation of the sample.
+  fit$bootstrap_model_weights <- if (is.null(model_weights)) NA_character_ else model_weights
   saveRDS(fit, out_file)
   invisible(out_file)
 }
@@ -253,6 +278,11 @@ bootstrap_sample_frequencies <- function(samples, sample_id, data) {
 #' drawn. The simulated data of a sample then reflect its estimates and its
 #' observations, as every other step of the bootstrap does.
 #'
+#' When the model has a weight variable (`define_model_system(weights = )`),
+#' the probability of a row is proportional to its frequency times that
+#' variable. These are the weights [bootstrap_fit_sample()] gives the rows in
+#' the estimation of the sample, and `data` must hold the variable.
+#'
 #' With the same `seed` for every sample, unit `i` has the same factor, type
 #' and shock draws in every sample and in the simulation of the full sample
 #' (a call of [simulate_factor_model()] without `weights`). Only the row that
@@ -283,11 +313,20 @@ bootstrap_simulate_sample <- function(object, data, samples, sample_id, ...) {
     stop("bootstrap_simulate_sample() sets `weights` to the frequencies of the sample. ",
          "Call simulate_factor_model() to give other weights.")
   }
+  if (!inherits(object, "factorana_result") && !inherits(object, "model_system")) {
+    stop("`object` must be a 'factorana_result' or a 'model_system'.")
+  }
   sample_id <- as.integer(sample_id)
   w <- bootstrap_sample_frequencies(samples, sample_id, data)
   fit_id <- if (inherits(object, "factorana_result")) object$bootstrap_sample_id else NULL
   if (!is.null(fit_id) && !identical(as.integer(fit_id), sample_id)) {
     stop("`object` is the fit of bootstrap sample ", fit_id, ", and `sample_id` is ", sample_id, ".")
+  }
+  # A row is drawn in proportion to its frequency, times the weight variable of the model
+  # when it has one: the weights of the rows in the estimation of the sample.
+  model_weight <- .sim_model_weight_var(object)
+  if (!is.null(model_weight)) {
+    w <- w * .sim_model_weight_values(data, model_weight, "bootstrap_simulate_sample")
   }
   simulate_factor_model(object, data, weights = w, ...)
 }

@@ -156,6 +156,7 @@ test_that("the fit of a bootstrap sample is simulated from its own sample", {
   fit1 <- readRDS(file.path(stage, "sample_1.rds"))
   expect_equal(fit1$convergence, 0)
   expect_identical(fit1$bootstrap_sample_id, 1L)
+  expect_identical(fit1$bootstrap_model_weights, NA_character_)
 
   # simulated from its sample: no warning, and only rows of the sample
   sim <- expect_no_warning(bootstrap_simulate_sample(fit1, dat, smp, 1, n = 4000, seed = 5))

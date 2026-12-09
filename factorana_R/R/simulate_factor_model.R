@@ -393,14 +393,27 @@
 #' same draws. The extreme-value shocks of the type-probability model are drawn
 #' last, conditional on the drawn type.
 #'
+#' @section Weights:
+#' A model defined with a weight variable (`define_model_system(weights = )`)
+#' is simulated from rows drawn in proportion to that variable, so a row with
+#' twice the weight supplies the covariates of twice as many simulated units.
+#' `data` must hold the variable. The legacy `TMinLkhd::Simulate()` draws the
+#' same way after `UseWeights()`: it accepts a drawn row with probability
+#' weight / largest weight. A model without a weight variable draws every row
+#' with the same probability. The `weights` argument replaces the weight
+#' variable of the model, and `weights = rep(1, nrow(data))` draws every row
+#' of a weighted model with the same probability.
+#'
 #' @section Bootstrap samples:
 #' The simulation of a bootstrap sample draws its units from the rows of that
 #' sample, so that the simulated covariates vary across samples as the
 #' estimates do. [bootstrap_simulate_sample()] does this from the saved
-#' samples, and `weights = samples$weights[, b]` is the same call written out.
-#' Without `weights` the units are drawn from every row of `data`, whatever
-#' sample the estimates come from, and the function warns when `object` is a
-#' fit of [bootstrap_fit_sample()].
+#' samples: it draws a row in proportion to its frequency in the sample, times
+#' the weight variable of the model when it has one. For a model without a
+#' weight variable `weights = samples$weights[, b]` is the same call written
+#' out. Without `weights` the units are drawn from every row of `data`,
+#' whatever sample the estimates come from, and the function warns when
+#' `object` is a fit of [bootstrap_fit_sample()].
 #'
 #' The draws of the factors, the types and the shocks do not depend on
 #' `weights`. With one `seed`, unit `i` has the same draws in the simulation of
@@ -415,9 +428,11 @@
 #'   `object` is a fitted result.
 #' @param weights Optional resampling weights: a column name in `data` or a
 #'   numeric vector of length `nrow(data)`. A row is drawn with probability
-#'   proportional to its weight, and a row with weight 0 is never drawn. Pass
-#'   the frequencies of a bootstrap sample to draw the units of that sample
-#'   (see the section on bootstrap samples).
+#'   proportional to its weight, and a row with weight 0 is never drawn.
+#'   Without it the rows are drawn in proportion to the weight variable of the
+#'   model, and with the same probability when the model has none (see the
+#'   section on weights). Pass the frequencies of a bootstrap sample to draw
+#'   the units of that sample (see the section on bootstrap samples).
 #' @param seed Optional integer seed.
 #' @param detail `TRUE` (default), `FALSE`, or a character vector of component
 #'   names. Covered components include their detail columns. In the standard
@@ -553,21 +568,26 @@ simulate_factor_model <- function(object, data, n = NULL, params = NULL,
   }
 
   # ---- resample base rows for covariates ----
+  # Without `weights` a row is drawn in proportion to the weight variable of the model,
+  # and every row with the same probability when the model has none.
   if (is.null(weights)) {
-    prob <- NULL
     if (inherits(object, "factorana_result") && !is.null(object$bootstrap_sample_id)) {
       warning("simulate_factor_model: this fit is bootstrap sample ", object$bootstrap_sample_id,
               ", and without `weights` the simulated units are drawn from every row of `data`, ",
               "not from the rows of that sample. Use bootstrap_simulate_sample(), or pass the ",
-              "frequencies of the sample as `weights`.", call. = FALSE)
+              "frequencies of the sample as `weights` (times the weight variable of the model ",
+              "when it has one).", call. = FALSE)
     }
+    model_weight <- .sim_model_weight_var(object)
+    wv <- if (is.null(model_weight)) NULL else
+      .sim_model_weight_values(data, model_weight, "simulate_factor_model")
   } else {
     wv <- if (length(weights) == 1L && is.character(weights)) data[[weights]] else weights
     if (length(wv) != nrow(data)) stop("`weights` must have length nrow(data).")
     if (anyNA(wv) || any(wv < 0)) stop("`weights` must be non-negative and non-missing.")
     if (sum(wv) <= 0) stop("`weights` must have a positive sum.")
-    prob <- wv / sum(wv)
   }
+  prob <- if (is.null(wv)) NULL else wv / sum(wv)
   base_idx <- .sim_draw_base_rows(nrow(data), n, prob)
   # Only the columns the simulation reads are resampled, in the order of `data`,
   # so the rank-share block of a ranked logit component stays contiguous.
@@ -706,6 +726,33 @@ simulate_factor_model <- function(object, data, n = NULL, params = NULL,
   assign(".Random.seed", state, envir = globalenv())
   sample.int(N, n, replace = TRUE)
   idx
+}
+
+# The weight variable of the model (`define_model_system(weights = )`), NULL when it has
+# none. The model system of a fit of bootstrap_fit_sample() names the temporary weight
+# column of its sample, and the fit stores the weight variable of the model apart
+# (`bootstrap_model_weights`, NA for a model without one). A sample fit saved without
+# that field is read as a model without a weight variable.
+.sim_model_weight_var <- function(object) {
+  if (inherits(object, "model_system")) return(object$weights)
+  if (is.null(object$bootstrap_sample_id)) return(object$model_system$weights)
+  wv <- object$bootstrap_model_weights
+  if (is.null(wv) || is.na(wv)) NULL else wv
+}
+
+# The values of the weight variable of the model in `data`, checked.
+.sim_model_weight_values <- function(data, weight_var, caller) {
+  if (!weight_var %in% names(data)) {
+    stop(caller, ": the model has the weight variable '", weight_var, "', which is not a ",
+         "column of `data`. The simulated units are drawn in proportion to that variable. ",
+         "Add the column, or call simulate_factor_model() with `weights`.", call. = FALSE)
+  }
+  wv <- data[[weight_var]]
+  if (!is.numeric(wv) || anyNA(wv) || any(wv < 0) || sum(wv) <= 0) {
+    stop(caller, ": the weight variable '", weight_var, "' of the model must be numeric, ",
+         "non-negative and non-missing, with a positive sum.", call. = FALSE)
+  }
+  wv
 }
 
 # Names of the columns of `data` that the simulation reads, in the order of

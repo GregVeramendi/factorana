@@ -1,3 +1,51 @@
+# factorana 1.8.8
+
+## Bug fixes
+
+* **`simulate_factor_model()` draws the units of a weighted model in proportion
+  to its weight variable.** The function read its `weights` argument only, so a
+  model defined with `define_model_system(weights = )` was simulated from rows
+  drawn with one probability. A call without `weights` now draws a row in
+  proportion to the weight variable of the model. The legacy
+  `TMinLkhd::Simulate()` draws the same way after `UseWeights()`: it accepts a
+  drawn row with probability weight / largest weight. In a check with 600 rows
+  and a weight that rises with the covariate, the mean covariate among 200,000
+  simulated units is 0.772, against 0.768 for the weighted mean of the data. In
+  1.8.7 it was -0.022, against -0.025 for the unweighted mean. `data` must hold
+  the weight variable, and the function stops when it does not. The `weights`
+  argument replaces the weight variable, and `weights = rep(1, nrow(data))`
+  draws every row with the same probability. A model without a weight variable
+  is simulated as in 1.8.7.
+
+* **The fit of a bootstrap sample keeps the weight variable of the model.**
+  `bootstrap_fit_sample()` replaced the weight variable with the frequencies of
+  the sample, so the fit of a sample of a weighted model left the weights out.
+  The weight of a row is now its frequency times the weight variable, as in the
+  legacy likelihood, which multiplies the contribution of an observation by
+  both. In the same check the estimates of a sample equal the fit on the
+  expanded data (each row repeated by its frequency, with the weight variable)
+  to 1.9e-11. In 1.8.7 they differed from it by up to 0.089, which is 2.2
+  standard errors. `bootstrap_factorana()` and
+  `bootstrap_factorana_multistage()` call the same function. Samples of a
+  weighted model estimated with an earlier version need to be estimated again,
+  and samples of a model without a weight variable are unchanged. The saved fit
+  names the weight variable of its model in `bootstrap_model_weights`.
+
+* **`bootstrap_simulate_sample()` draws a row in proportion to its frequency
+  times the weight variable of the model.** These are the weights of the rows
+  in the fit of the sample. In the check, the mean covariate among 200,000
+  units simulated for one sample is 0.784, against 0.783 for the mean of the
+  data weighted by frequency times weight and -0.043 for the mean weighted by
+  frequency alone. The legacy simulation uses the weight variable in its draw
+  and never the bootstrap frequencies. For a model without a weight variable
+  the function draws by frequency, as in 1.8.7.
+
+* **Correction of the 1.8.7 entry.** That entry said that a call of
+  `simulate_factor_model()` without `weights` draws from every row of the data
+  as the legacy `TMinLkhd::Simulate()` does. The legacy code draws every row
+  with the same probability only for a model without a weight variable, and the
+  entry now says so.
+
 # factorana 1.8.7
 
 ## New features
@@ -31,7 +79,9 @@
   it stops when `object` is the fit of another sample. A call of
   `simulate_factor_model()` without `weights` draws the units from every row of
   the data, whatever sample the estimates come from, as the legacy
-  `TMinLkhd::Simulate()` does. The simulated covariates are then the same in
+  `TMinLkhd::Simulate()` does (the legacy code draws a row in proportion to the
+  weight variable of a model that has one, and with one probability
+  otherwise). The simulated covariates are then the same in
   every sample, and a standard error taken over the samples leaves out their
   sampling variation. `simulate_factor_model()` now warns when it receives a
   fit of `bootstrap_fit_sample()` and no `weights`.

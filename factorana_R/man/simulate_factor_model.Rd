@@ -36,9 +36,11 @@ simulate_factor_model(
 
 \item{weights}{Optional resampling weights: a column name in \code{data} or a
 numeric vector of length \code{nrow(data)}. A row is drawn with probability
-proportional to its weight, and a row with weight 0 is never drawn. Pass
-the frequencies of a bootstrap sample to draw the units of that sample
-(see the section on bootstrap samples).}
+proportional to its weight, and a row with weight 0 is never drawn.
+Without it the rows are drawn in proportion to the weight variable of the
+model, and with the same probability when the model has none (see the
+section on weights). Pass the frequencies of a bootstrap sample to draw
+the units of that sample (see the section on bootstrap samples).}
 
 \item{seed}{Optional integer seed.}
 
@@ -218,15 +220,30 @@ same draws. The extreme-value shocks of the type-probability model are drawn
 last, conditional on the drawn type.
 }
 
+\section{Weights}{
+
+A model defined with a weight variable (\code{define_model_system(weights = )})
+is simulated from rows drawn in proportion to that variable, so a row with
+twice the weight supplies the covariates of twice as many simulated units.
+\code{data} must hold the variable. The legacy \code{TMinLkhd::Simulate()} draws the
+same way after \code{UseWeights()}: it accepts a drawn row with probability
+weight / largest weight. A model without a weight variable draws every row
+with the same probability. The \code{weights} argument replaces the weight
+variable of the model, and \code{weights = rep(1, nrow(data))} draws every row
+of a weighted model with the same probability.
+}
+
 \section{Bootstrap samples}{
 
 The simulation of a bootstrap sample draws its units from the rows of that
 sample, so that the simulated covariates vary across samples as the
 estimates do. \code{\link[=bootstrap_simulate_sample]{bootstrap_simulate_sample()}} does this from the saved
-samples, and \code{weights = samples$weights[, b]} is the same call written out.
-Without \code{weights} the units are drawn from every row of \code{data}, whatever
-sample the estimates come from, and the function warns when \code{object} is a
-fit of \code{\link[=bootstrap_fit_sample]{bootstrap_fit_sample()}}.
+samples: it draws a row in proportion to its frequency in the sample, times
+the weight variable of the model when it has one. For a model without a
+weight variable \code{weights = samples$weights[, b]} is the same call written
+out. Without \code{weights} the units are drawn from every row of \code{data},
+whatever sample the estimates come from, and the function warns when
+\code{object} is a fit of \code{\link[=bootstrap_fit_sample]{bootstrap_fit_sample()}}.
 
 The draws of the factors, the types and the shocks do not depend on
 \code{weights}. With one \code{seed}, unit \code{i} has the same draws in the simulation of

@@ -528,6 +528,11 @@ result <- estimate_model_rcpp(ms, data, control = ctrl, verbose = TRUE)
 - Weights cannot contain NA values
 - Each observation's log-likelihood contribution is multiplied by its weight
 
+**Weights in the simulation and in the bootstrap:**
+- `simulate_factor_model()` draws the rows of a weighted model in proportion to its weight variable
+- `bootstrap_fit_sample()` weights a row by its frequency in the sample times the weight variable
+- `bootstrap_simulate_sample()` draws a row in proportion to the same product
+
 ---
 
 ## Concepts

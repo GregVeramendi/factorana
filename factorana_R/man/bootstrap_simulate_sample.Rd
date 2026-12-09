@@ -36,6 +36,11 @@ drawn. The simulated data of a sample then reflect its estimates and its
 observations, as every other step of the bootstrap does.
 }
 \details{
+When the model has a weight variable (\code{define_model_system(weights = )}),
+the probability of a row is proportional to its frequency times that
+variable. These are the weights \code{\link[=bootstrap_fit_sample]{bootstrap_fit_sample()}} gives the rows in
+the estimation of the sample, and \code{data} must hold the variable.
+
 With the same \code{seed} for every sample, unit \code{i} has the same factor, type
 and shock draws in every sample and in the simulation of the full sample
 (a call of \code{\link[=simulate_factor_model]{simulate_factor_model()}} without \code{weights}). Only the row that
