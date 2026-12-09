@@ -646,3 +646,181 @@ sockets; MPI: `MPI_Bcast` + `MPI_Reduce`, shared memory).
   the hard case for the quasi-Newton update: it is more than 10 log-likelihood units below the optimum until iteration 589 of 687.
   `quasi_newton_max_iter` caps phase 1 for a user who wants to hand over earlier.
 - Files: `results/t11/<case>_<mode>.log` and `.rds`, `results/t11/t11_fits.csv`, `results/t11_run.log`.
+
+## T12 (December 8, 2026): a finite-difference Hessian from the analytical gradient (`run_t12.sh`, `t12_fd_hessian.R`)
+- Why: a Hessian built by differencing the analytical gradient costs one gradient per free parameter (forward
+  differences) or two (central), whatever the analytical Hessian costs. In production one analytical Hessian costs
+  2,011 gradients in Stage 3 and 2,793 in Stage 6 (T11), so the question is whether the differenced Hessian is accurate
+  enough for `nlminb` and for the standard errors.
+- Setup: the four cases of T11, the `R CMD INSTALL` (-O2) build of the committed 1.8.5 source. One process holds the
+  C++ model for the whole sample, and L, G and H are timed there on one core. The gradients of a differenced Hessian run
+  in forked children, 6 at a time. Steps: `sqrt(eps) * max(1, |x|)` forward, `eps^(1/3) * max(1, |x|)` central. The
+  result is the average of the difference matrix and its transpose. The harness reproduces the T11 log-likelihood at
+  the estimates and at the start values in all four cases (to the six and four printed decimals).
+- Measures: "scaled error" is the largest element error in units of `sqrt(|H_ii H_jj|)`. "SE gap" is the largest relative
+  difference between the standard errors of the differenced and the analytical Hessian. "Step gap" is the relative
+  Euclidean distance between the two Newton steps at the default start values.
+
+| Case | Free | L, G, H on one core (s) | H / G | Forward: core-seconds (n x G), ratio to H, wall on 6 cores | At the estimates, forward: scaled error, SE gap | At the estimates, central: scaled error, SE gap | At the start values, forward: scaled error, step gap |
+|---|---|---|---|---|---|---|---|
+| `s3a_20000` | 176 | 0.142, 0.248, 3.992 | 16.1 | 43.6, 10.9, 8.2 s | 4.21e-08, 6.20e-08 | 2.20e-10, 1.09e-10 | 2.75e-07, 4.37e-06 |
+| `s3_5000` | 176 | 2.402, 4.128, 57.514 | 13.9 | 726.5, 12.6, 128.0 s | 4.27e-08, 6.88e-08 | 1.89e-10, 1.06e-10 | 1.64e-07, 2.46e-06 |
+| `s1_20000` | 96 | 4.268, 8.176, 68.872 | 8.4 | 784.9, 11.4, 151.1 s | 2.12e-07, 9.85e-08 | 2.58e-10, 1.23e-10 | 9.13e-05, 5.48e-05 |
+| `s5t3_2000` | 244 | 3.286, 5.932, 150.939 | 25.4 | 1447.4, 9.6, 260.0 s | 6.28e-08, 8.66e-07 | 4.55e-10, 1.74e-09 | 6.83e-06, 1.47e-04 |
+
+- `nlminb` from the default start values with the analytical gradient and the forward-difference Hessian, under the
+  bounds and limits of `estimate_model_rcpp()`, against the T11 run with the analytical Hessian:
+
+| Case | Differenced Hessian: convergence, iterations (f, g), Hessians, wall on 6 cores | Analytical Hessian (T11): iterations (f, g) | Log-likelihood gap | Estimate gap (SE) | SE gap |
+|---|---|---|---|---|---|
+| `s3a_20000` | 0, 6 (7, 7), 7, 59.4 s | 6 (7, 7) | 1.22e-09 | 3.73e-11 | 2.61e-08 |
+| `s3_5000` | 0, 6 (7, 7), 7, 1024.5 s | 6 (7, 7) | 5.82e-11 | 1.23e-10 | 6.36e-08 |
+| `s1_20000` | 0, 15 (23, 15), 15, 2338.6 s | 13 (21, 13) | 3.26e-09 | 9.37e-07 | 5.91e-08 |
+| `s5t3_2000` | 0, 15 (20, 16), 16, 4478.9 s | 15 (20, 16) | 2.91e-11 | 2.27e-09 | 1.08e-06 |
+
+- The differenced Hessian is accurate enough for both uses. All four runs have convergence 0, three take the iteration
+  and evaluation counts of the analytical run, and the measurement system takes 15 iterations against 13. The estimates
+  differ from the analytical run by at most 9.37e-07 standard errors, and the standard errors from the forward
+  differences by at most 1.08e-06 in relative terms. Central differences bring the SE gap to 1.74e-09 or less at twice
+  the cost.
+- On the mini model the differenced Hessian is the slower one, by a factor of 9.6 to 12.6, because an analytical
+  Hessian costs only 8 to 25 gradients there and the differenced one costs 96 to 244. The rule is general: forward
+  differences are cheaper when H / G exceeds the number of free parameters. In production H / G is 2,011 (Stage 3)
+  and 2,793 (Stage 6), so they are cheaper for a stage with fewer free parameters than that. One forward-difference
+  Hessian costs 207.7 s per 100 free parameters in Stage 3 (100 x 2.077) and 287.7 s in Stage 6 (100 x 2.877), against
+  4,177 s and 8,035 s for the analytical one. The free-parameter counts of the production Stages 3 and 6 are not
+  recorded in these notes, so the production ratio is not computed here.
+- What is not measured: accuracy at production size (more parameters, more observations, weaker identification of some
+  parameters), and a differenced Hessian inside the package. The script calls `stats::nlminb` directly with the
+  package's likelihood and gradient.
+- Files: `results/t12/t12_fd.csv`, `results/t12/<case>.rds`, `results/t12_run.log`.
+
+## T13 (December 8, 2026): `nlminb` without any Hessian, `use_hessian = "never"` (`run_t13.sh`, `t13_no_hessian.R`)
+- Why: a bootstrap sample needs point estimates only, and in production one analytical Hessian costs 2,011 gradients in
+  Stage 3 and 2,793 in Stage 6 (T11). factorana 1.8.7 adds `estimate_model_rcpp(use_hessian = "never")`: the
+  quasi-Newton run of T11 (analytical gradient, no `hessian` argument) is the whole estimation, the call evaluates no
+  Hessian, and the result has no standard errors. The question is how close that run ends to the fit with the Hessian.
+- Setup: the four cases of T11 from the same default start values, against the T11 fits with the analytical Hessian
+  (`results/t11/<case>_newton.rds`). The library is an `R CMD INSTALL` (-O2) build of the 1.8.5 C++ source with the R
+  code of `use_hessian`, in a scratch directory, so the logs show "1.8.5". Default tolerances, bounds and limits of
+  `estimate_model_rcpp()`. The runs used 2 or 4 cores while other jobs ran on the machine, so the wall times are not
+  comparable with T11 (8 cores) or across cases.
+
+| Case | Free | Convergence, message | Iterations (f, g) | Hessians | Log-likelihood gap | Estimate gap (SE): largest, parameter, median | Largest gradient element at the end | Cores, wall |
+|---|---|---|---|---|---|---|---|---|
+| `s3a_20000` | 176 | 0, relative convergence (4) | 311 (327, 312) | 0 | 2.47e-06 | 1.26e-03, `HS_track_c3_intercept`, 8.91e-05 | 2.22e-02 | 2, 78.2 s |
+| `s3_5000` | 176 | 0, relative convergence (4) | 335 (355, 336) | 0 | 2.07e-06 | 1.17e-03, `HS_track_c3_intercept`, 9.58e-05 | 1.45e-02 | 2, 1242.2 s |
+| `s1_20000` | 96 | 0, relative convergence (4) | 698 (743, 699) | 0 | 1.30e-05 | 4.27e-03, `g_gpahs_HS_track4`, 1.55e-04 | 7.45e-02 | 4, 2257.9 s |
+| `s5t3_2000` | 244 | 0, relative convergence (4) | 495 (544, 496) | 0 | 2.19e-06 | 1.67e-03, `HS_track_c3_type_3_intercept`, 1.90e-04 | 1.26e-02 | 4, 1326.9 s |
+
+- The run without a Hessian ends at the optimum of the run with it, to a precision that suits point estimates. All four
+  fits have convergence 0 and evaluate no Hessian. The log-likelihood is at most 1.30e-05 below the T11 value
+  (`s1_20000`), the largest estimate gap is 4.27e-03 standard errors, and the median gap is 8.91e-05 to 1.90e-04 standard
+  errors. The gap is larger than the 1.64e-06 standard errors of the two-phase run in T11, because no Newton step follows.
+- For a bootstrap the gap is small against the sampling variation of the estimates. An optimization error of 4.27e-03
+  standard errors that is independent across samples raises a bootstrap standard error by a factor of
+  sqrt(1 + 0.00427^2) = 1.000009. The independence across samples is an assumption and is not tested here.
+- Counts. The runs take 1.8 to 7.3 iterations per free parameter (311 / 176 to 698 / 96), as phase 1 of T11 did (303,
+  340, 687 and 506 iterations there against 311, 335, 698 and 495 here). The two sets of runs differ in the number of
+  workers, which changes the order of summation of the likelihood. Whether that explains the 5 to 11 iterations of
+  difference is not tested.
+- The mini-model counts at the production per-evaluation times (an illustration, as in T11, since the counts of a
+  production stage are not measured). Stage 3 with the `s3_5000` counts: 355 x 0.592 + 336 x 2.077 = 908 s (0.25
+  hours), against 29,261 s (8.13 hours) for plain `nlminb` and 9,282 s (2.58 hours) for the quasi-Newton start. Stage 6
+  with the `s5t3_2000` counts: 544 x 0.747 + 496 x 2.877 = 1,833 s (0.51 hours), against 128,615 s (35.73 hours) and
+  17,972 s (4.99 hours).
+- What is not measured: a bootstrap sample started at the full-sample estimates (`init_params`), which is the
+  production use and should need fewer iterations than a run from the default start values, and the iteration count at
+  production size. A `"never"` run that stops at a limit returns its convergence code without the eigenvector restart.
+- Package tests: `tests/testthat/test-use-hessian.R` (7 tests, 85 expectations).
+- Files: `results/t13/<case>_never.log` and `.rds`, `results/t13/t13_fits.csv`, `results/t13_run.log`.
+
+### T13 addendum (December 8, 2026): a bootstrap sample started at the full-sample estimates (`t13b_bootstrap_start.R`, `t13c_fixed_hessian.R`)
+- Why: the production use of a run without a Hessian is the bootstrap, where each sample starts at the full-sample
+  estimates (`init_params`). The question is how many evaluations such a sample needs with the Hessian, without it,
+  and with the full-sample Hessian handed to `nlminb` as a constant.
+- Setup: the -O2 build of the 1.8.7 source. Samples 1 to 5 of `generate_bootstrap_samples(dat, R = 20, seed = 13)` for
+  the adaptive education stage (`s3a_20000`, 176 free parameters), and samples 1 and 2 for the measurement system at
+  N = 5,000 (`s1_5000`, 96 free parameters, full-sample fit `results/r_s1_5000.rds`). `bootstrap_fit_sample()` runs each
+  sample with `use_hessian = "always"` (the reference) and `"never"`, on 2 and 3 cores. The third run calls
+  `stats::nlminb` directly on one core, with the analytical gradient and `hessian = function(x) solve(cov_free)` of the
+  full-sample fit, under the bounds and limits of `estimate_model_rcpp()`. Its harness reproduces the log-likelihood of
+  the reference fit at the reference estimates within 3e-09 in all seven samples.
+- Simplification: the fixed earlier stage and the factor scores of `s3a_20000` are those of the full sample in every
+  run. A production bootstrap takes them from the sample's own earlier fits.
+- The start is a typical bootstrap distance from the optimum: the median parameter starts 0.62 to 0.92 standard errors
+  away, and the farthest one 2.5 to 4.2.
+
+| Case | Samples | With the Hessian: iterations, Hessians | Without (`"never"`): iterations (f, g) | Full-sample Hessian fixed: iterations (f, g) | Estimate gap to the run with the Hessian (SE), largest per sample: `"never"` | Fixed |
+|---|---|---|---|---|---|---|
+| `s3a_20000` | 5 | 3, 4 in every sample | 255 to 366 (275 to 379, 256 to 366) | 4 (5, 5) in every sample | 1.23e-03 to 2.34e-03 | 4.74e-05 to 2.68e-04 |
+| `s1_5000` | 2 | 5, 5 and 6 | 567 and 596 (580 and 619, 568 and 596) | 8 and 9 (9 and 11, 9 and 10) | 1.04e-03 and 1.48e-03 | 6.55e-04 and 9.68e-04 |
+
+- Every run has convergence 0, and the runs without a Hessian end with "relative convergence (4)". The log-likelihood
+  gap to the reference is 2.0e-06 to 7.0e-06 for `"never"` and 1.9e-08 to 1.1e-06 for the fixed Hessian.
+- The good start does not shorten the quasi-Newton run. From the full-sample estimates it takes 255 to 366 iterations
+  in `s3a_20000`, against 311 from the default start values (T13), and 567 and 596 in the measurement system. The
+  quasi-Newton approximation of the Hessian starts from scratch in every run, wherever the parameters start.
+- The full-sample Hessian as a constant replaces that approximation with a matrix that is already close to the
+  Hessian of the sample. The run then takes 5 gradients in `s3a_20000` and 9 or 10 in `s1_5000`, evaluates no Hessian,
+  and ends closer to the reference than the `"never"` run in all seven samples.
+- The sample counts at the production per-evaluation times of Stage 3 (an illustration, as in T11), per bootstrap
+  sample with the `s3a_20000` counts: with the Hessian 4 x (0.592 + 2.077 + 4177.434) = 16,720 s (4.64 hours), without
+  it 337.2 x 0.592 + 325.2 x 2.077 = 875 s (0.24 hours, mean counts of the five samples), and with the full-sample
+  Hessian fixed 5 x (0.592 + 2.077) = 13.3 s.
+- What is not measured: the fixed Hessian at production size and in a model with types, samples whose earlier-stage
+  parameters and scores are their own (which moves the Hessian of a later stage away from the full-sample one), and a
+  fixed-Hessian option inside the package. `nlminb` judges convergence with the Hessian it is given, and the largest
+  gradient element at the end of the fixed-Hessian runs is 2.4e-03 to 4.7e-02.
+- Files: `results/t13/t13b_bootstrap_start.csv`, `results/t13/t13c_fixed_hessian.csv`,
+  `results/t13/boot_<case>_<always|never>/sample_<b>.rds`, `results/t13/t13b_s3a.out`, `results/t13/t13b_s1.out`.
+
+## T14 (December 8, 2026): the simulation of bootstrap samples, units drawn from each sample (`t14_bootstrap_simulation.R`)
+- Why: a bootstrap replicate re-estimates the model on a resample of the men, and its simulation should draw the
+  simulated men from that resample. `simulate_factor_model()` without `weights` draws them from every row of the data,
+  as the legacy `TMinLkhd::Simulate()` does, so the simulated covariates are the same in every replicate. 1.8.7 adds
+  `bootstrap_simulate_sample()`, which passes the frequencies of the sample as `weights`. The questions are whether
+  the common random numbers survive the weighted draw, and how much simulation noise the draw of men adds to a
+  standard deviation taken across samples.
+- Setup: the model and parameters of T10 (mini model with 3 types, 28 components, 344 parameters, N = 2,000 base
+  rows, the legacy typed estimates). The parameters are held fixed, so every difference across samples comes from
+  the men drawn. 200 samples from `generate_bootstrap_samples(dat, R = 200, seed = 14, id_var = "id")`, each simulated
+  in the legacy layout with the same seed, at n = 1, 4, 16 and 64 times N units. One core, the 1.8.7 source.
+- Common random numbers. In a simulation of 20,000 units, the 42 columns that hold draws (3 factors, 2 type
+  indicators, 37 shock columns) are identical in the simulation of the full sample, of sample 1 and of sample 2. No
+  unit of sample 1 comes from a row with frequency 0, and 0.03 percent of its units have the row they have in the
+  full-sample simulation. In 1.8.6 two weighted simulations shared these draws, and a weighted and an unweighted
+  simulation shared none.
+
+| Statistic (value at n = 64 N) | SD across samples at n = N | 4 N | 16 N | 64 N | Ratio of 4 N to 64 N | 16 N to 64 N |
+|---|---|---|---|---|---|---|
+| Share in track 4 (0.2102) | 0.00382 | 0.00217 | 0.00127 | 0.00106 | 2.05 | 1.20 |
+| Share applying (0.5428) | 0.00545 | 0.00348 | 0.00247 | 0.00219 | 1.59 | 1.13 |
+| Mean `wage1` (1.975) | 0.00389 | 0.00314 | 0.00275 | 0.00273 | 1.15 | 1.01 |
+| Mean `wage1` in track 4 (2.434) | 0.01119 | 0.00597 | 0.00355 | 0.00245 | 2.44 | 1.45 |
+| Mean `wage1` in track 4, type 1 (2.594) | 0.01441 | 0.00822 | 0.00470 | 0.00302 | 2.73 | 1.56 |
+| Share in track 4 and type 1 (0.0823) | 0.00193 | 0.00102 | 0.00059 | 0.00037 | 2.78 | 1.60 |
+
+- Without `weights` every sample returns the same table at fixed parameters, so each of these standard deviations is
+  0. With the frequencies they are positive: this is the sampling variation of the covariates that the unweighted
+  simulation leaves out. With 200 samples a standard deviation has a standard error of about 5 percent of its value
+  (1 / sqrt(2 x 199) = 0.050).
+- The draw of men adds simulation noise that the common random numbers do not remove. Unit `i` keeps its factors and
+  shocks, but it takes the covariates of another man in each sample, and a discrete outcome then changes for part of
+  the units. The variance across samples is close to a + c / n. A least-squares line through the four variances gives,
+  for the share in track 4, a standard deviation of 0.00098 at infinite n and c = 0.0275 (16.5 percent of the variance
+  of the indicator, 0.2102 x 0.7898 = 0.1660). For the share applying it gives 0.00220 and c = 0.0502 (20.2 percent of
+  0.5428 x 0.4572 = 0.2482). The noise is larger for statistics conditional on a simulated choice (the three
+  track-4 rows) than for the mean wage of all units.
+- Two yardsticks for the size. First, against the covariate part itself the noise is large at small n: at n = 4 N the
+  standard deviation of the track-4 share is 2.05 times its value at n = 64 N. Second, against the sampling variance
+  of a share observed in N men, p (1 - p) / N, it is small: c / n is at most p (1 - p) / n, so the noise is at most
+  N / n of that variance, and 16.5 to 20.2 percent of that bound for the two shares here. At infinite n the standard
+  deviation of the track-4 share is 0.107 of the binomial standard deviation at N = 2,000 (0.00098 against
+  sqrt(0.1660 / 2000) = 0.00911), and that of the share applying is 0.198 of it (0.00220 against 0.01114).
+- For a production run the bound is N / n with the run's own numbers: a simulation of n = 7 N units puts the noise
+  at no more than 0.14 (1 / 7) of the sampling variance of the corresponding share.
+- What is not measured: a bootstrap in which each sample is re-estimated. T14 holds the parameters fixed, so it gives
+  the covariate part and the simulation noise, and not their size next to the variation of the estimates.
+- Speed: 200 samples of 128,000 units take 199 s on one core (1.0 s per sample).
+- Files: `results/t14/t14_bootstrap_simulation.csv`, `results/t14/t14.out`.
