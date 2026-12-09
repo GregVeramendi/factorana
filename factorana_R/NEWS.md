@@ -1,3 +1,89 @@
+# factorana 1.8.7
+
+## New features
+
+* **`use_hessian` chooses how `nlminb` uses the analytical Hessian.**
+  `estimate_model_rcpp(use_hessian = )` takes one of three values. `"always"`
+  (the default) is the usual run, with one analytical Hessian per iteration.
+  `"after_quasi_newton"` is the two-phase run of 1.8.5, and
+  `quasi_newton_start = TRUE` remains a synonym for it. `"never"` makes the
+  quasi-Newton run the whole estimation: `nlminb` receives the analytical
+  gradient and no Hessian, and the call evaluates no Hessian at all. The result
+  then has `NA` standard errors for the free parameters and no `cov_free`,
+  `print()` and `summary()` say so, and `vcov_factorana()` stops with a message
+  that names the option. The value is meant for fits that need the point
+  estimates only, such as the fits of bootstrap samples, and
+  `bootstrap_fit_sample(..., use_hessian = "never")` passes it on. A `"never"`
+  run that does not converge returns its convergence code without the
+  eigenvector restart, which needs a Hessian. In the four cases of the
+  `validation/hjv_mini` model (96 to 244 free parameters) a `"never"` run from
+  the default start values ends with convergence 0 after 311 to 698 iterations,
+  at most 1.3e-05 log-likelihood units and 0.0043 standard errors from the run
+  with the Hessian.
+
+* **`bootstrap_simulate_sample()` simulates a bootstrap sample from its own
+  observations.** `bootstrap_simulate_sample(object, data, samples, sample_id,
+  ...)` reads the frequencies of sample `sample_id` from the saved table and
+  passes them to `simulate_factor_model()` as `weights`. A simulated unit then
+  takes its covariates from a row drawn in proportion to the number of times
+  the row enters the sample, and a row the sample leaves out is never drawn.
+  The function checks that `data` are the rows the samples were drawn for, and
+  it stops when `object` is the fit of another sample. A call of
+  `simulate_factor_model()` without `weights` draws the units from every row of
+  the data, whatever sample the estimates come from, as the legacy
+  `TMinLkhd::Simulate()` does. The simulated covariates are then the same in
+  every sample, and a standard error taken over the samples leaves out their
+  sampling variation. `simulate_factor_model()` now warns when it receives a
+  fit of `bootstrap_fit_sample()` and no `weights`.
+
+## Bug fixes
+
+* **The factor, type and shock draws of `simulate_factor_model()` do not
+  depend on `weights`.** A call with `weights` left the random-number stream at
+  another point than a call without, because the two draws of the base rows
+  read different amounts of it. With one seed, two weighted simulations shared
+  every factor and shock draw, and a weighted simulation shared none with the
+  unweighted one. The stream is now put where the unweighted draw leaves it. In
+  a simulation of 20,000 units, unit `i` has the same factor, type and shocks
+  in the simulation of the full sample and in the simulation of each bootstrap
+  sample, and only the row that supplies its covariates differs. A call without
+  `weights` returns what 1.8.6 returned. A call with `weights` draws the same
+  rows as in 1.8.6 and other factors and shocks.
+
+* **A factor-distribution parameter freed after a fixed stage has the right
+  derivatives.** With `define_model_system(previous_stage = , free_params = )`
+  and a factor structure other than the structural-equation ones, the
+  components of the earlier stage were evaluated for their likelihood only.
+  The gradient and Hessian of a freed factor variance or correlation then used
+  derivative buffers left by another component. In the test model the
+  analytical gradient of the freed variance was 5.88 against a
+  finite-difference value of -10.86. The fixed components are now evaluated
+  with their derivatives whenever a free factor variance, correlation, mixture
+  or factor-mean parameter needs them. Fits that free no parameter of the
+  factor distribution are unchanged, and so are structural-equation fits.
+
+* **`free_params` rejects a parameter of an earlier-stage component.** The C++
+  model keeps every parameter of a `previous_stage` component fixed, while the
+  R side treated a component name in `free_params` as free. The two free sets
+  then differed, and the fit returned convergence 0 at a wrong value (a loading
+  of 0.526 against 0.822 in the earlier stage, in the test model).
+  `define_model_system()` now stops and names the parameters. Parameters of the
+  factor distribution are freed as before.
+
+* **`print(summary(fit))` works for a coefficient fixed at 0.** The p-value of
+  such a coefficient is missing, and the print method stopped with "missing
+  value where TRUE/FALSE needed". The cell is now left empty.
+
+## Performance
+
+* **Fixed components no longer accumulate derivatives.** A component of an
+  earlier stage contributes its likelihood only, unless a free parameter of the
+  factor distribution needs its derivatives. Its gradient and Hessian blocks
+  used to be accumulated into slots that are discarded afterwards. In the
+  labor-market stage of the mini-HJV model (294 parameters, 18 free, 28
+  components, N = 5,000, one core, `-O2`) a Hessian takes 4.02 s against 9.11 s
+  and a gradient takes 2.81 s against 3.33 s, with identical values.
+
 # factorana 1.8.6
 
 ## Bug fixes

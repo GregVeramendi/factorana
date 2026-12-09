@@ -117,6 +117,12 @@ private:
     // This allows Model::Eval() to skip Hessian computation for fixed parameters
     std::vector<std::vector<int>> model_free_indices;
 
+    // model_needs_derivs[imod] is 1 when a model whose own parameters are all fixed must still be
+    // evaluated with its gradient (and Hessian): a parameter of the factor distribution that needs
+    // a gradient takes it from dL/df of every model. Set by UpdateFixedModelDerivativeNeeds().
+    std::vector<char> model_needs_derivs;
+    void UpdateFixedModelDerivativeNeeds();
+
     // Equality constraints: maps tied param index -> primary (free) param index
     // Value of -1 means parameter is not tied to any other
     std::vector<int> equality_mapping;

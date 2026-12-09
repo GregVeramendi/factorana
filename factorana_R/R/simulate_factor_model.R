@@ -393,6 +393,20 @@
 #' same draws. The extreme-value shocks of the type-probability model are drawn
 #' last, conditional on the drawn type.
 #'
+#' @section Bootstrap samples:
+#' The simulation of a bootstrap sample draws its units from the rows of that
+#' sample, so that the simulated covariates vary across samples as the
+#' estimates do. [bootstrap_simulate_sample()] does this from the saved
+#' samples, and `weights = samples$weights[, b]` is the same call written out.
+#' Without `weights` the units are drawn from every row of `data`, whatever
+#' sample the estimates come from, and the function warns when `object` is a
+#' fit of [bootstrap_fit_sample()].
+#'
+#' The draws of the factors, the types and the shocks do not depend on
+#' `weights`. With one `seed`, unit `i` has the same draws in the simulation of
+#' the full sample and in the simulation of every bootstrap sample, and only
+#' the row that supplies its covariates differs.
+#'
 #' @param object A `factorana_result` from [estimate_model_rcpp()], or a
 #'   `model_system`. If a `model_system`, supply `params`.
 #' @param data Data frame whose rows are resampled to supply the covariates.
@@ -400,7 +414,10 @@
 #' @param params Named parameter vector. Defaults to `object$estimates` when
 #'   `object` is a fitted result.
 #' @param weights Optional resampling weights: a column name in `data` or a
-#'   numeric vector of length `nrow(data)`.
+#'   numeric vector of length `nrow(data)`. A row is drawn with probability
+#'   proportional to its weight, and a row with weight 0 is never drawn. Pass
+#'   the frequencies of a bootstrap sample to draw the units of that sample
+#'   (see the section on bootstrap samples).
 #' @param seed Optional integer seed.
 #' @param detail `TRUE` (default), `FALSE`, or a character vector of component
 #'   names. Covered components include their detail columns. In the standard
@@ -463,7 +480,7 @@
 #'   component's outcome variable) plus the detail columns. Legacy layout: the
 #'   table described in the section on that layout.
 #' @seealso [estimate_model_rcpp()], [write_legacy_simulation_csv()],
-#'   [legacy_param_table()]
+#'   [legacy_param_table()], [bootstrap_simulate_sample()]
 #' @export
 simulate_factor_model <- function(object, data, n = NULL, params = NULL,
                                   weights = NULL, seed = NULL, detail = TRUE,
@@ -538,13 +555,20 @@ simulate_factor_model <- function(object, data, n = NULL, params = NULL,
   # ---- resample base rows for covariates ----
   if (is.null(weights)) {
     prob <- NULL
+    if (inherits(object, "factorana_result") && !is.null(object$bootstrap_sample_id)) {
+      warning("simulate_factor_model: this fit is bootstrap sample ", object$bootstrap_sample_id,
+              ", and without `weights` the simulated units are drawn from every row of `data`, ",
+              "not from the rows of that sample. Use bootstrap_simulate_sample(), or pass the ",
+              "frequencies of the sample as `weights`.", call. = FALSE)
+    }
   } else {
     wv <- if (length(weights) == 1L && is.character(weights)) data[[weights]] else weights
     if (length(wv) != nrow(data)) stop("`weights` must have length nrow(data).")
     if (anyNA(wv) || any(wv < 0)) stop("`weights` must be non-negative and non-missing.")
+    if (sum(wv) <= 0) stop("`weights` must have a positive sum.")
     prob <- wv / sum(wv)
   }
-  base_idx <- sample.int(nrow(data), n, replace = TRUE, prob = prob)
+  base_idx <- .sim_draw_base_rows(nrow(data), n, prob)
   # Only the columns the simulation reads are resampled, in the order of `data`,
   # so the rank-share block of a ranked logit component stays contiguous.
   keep <- .sim_needed_columns(ms, data, index_var)
@@ -663,6 +687,25 @@ simulate_factor_model <- function(object, data, n = NULL, params = NULL,
   }
   if (!is.null(rds_file)) saveRDS(out, rds_file)
   out
+}
+
+# Draw the base rows of the n simulated units. With `prob` the rows are drawn
+# with those probabilities, and the random-number stream is then put where the
+# draw without `prob` leaves it. Every later draw (factors, types, shocks) is
+# therefore the same with and without weights: for one seed, the simulation of
+# a bootstrap sample and the simulation of the full sample differ in the rows
+# drawn and in nothing else that is random. The two draws read the stream from
+# the same point, the weighted one takes one uniform number per unit and the
+# unweighted one at least one, so the rows drawn with `prob` are independent of
+# the draws that follow.
+.sim_draw_base_rows <- function(N, n, prob = NULL) {
+  if (is.null(prob)) return(sample.int(N, n, replace = TRUE))
+  if (!exists(".Random.seed", envir = globalenv(), inherits = FALSE)) stats::runif(1L)
+  state <- get(".Random.seed", envir = globalenv(), inherits = FALSE)
+  idx <- sample.int(N, n, replace = TRUE, prob = prob)
+  assign(".Random.seed", state, envir = globalenv())
+  sample.int(N, n, replace = TRUE)
+  idx
 }
 
 # Names of the columns of `data` that the simulation reads, in the order of

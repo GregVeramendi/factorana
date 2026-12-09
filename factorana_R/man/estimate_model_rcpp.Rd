@@ -18,6 +18,7 @@ estimate_model_rcpp(
   factor_vars = NULL,
   init_factor_scores = NULL,
   checkpoint_file = NULL,
+  use_hessian = c("always", "after_quasi_newton", "never"),
   quasi_newton_start = FALSE,
   quasi_newton_max_iter = NULL
 )
@@ -74,28 +75,43 @@ a run stopped while saving leaves the previous checkpoint. Read it with
 \code{\link[=read_checkpoint]{read_checkpoint()}} and pass its parameters as \code{init_params} to
 restart. (default NULL = no checkpointing)}
 
-\item{quasi_newton_start}{If \code{TRUE}, \code{nlminb} runs in two phases.
-The first phase uses the analytical gradient and the quasi-Newton
+\item{use_hessian}{When \code{nlminb} evaluates the analytical Hessian. One of
+\itemize{
+\item \code{"always"} (default): at every iteration, from the start values.
+\item \code{"after_quasi_newton"}: \code{nlminb} runs in two phases. The
+first phase uses the analytical gradient and the quasi-Newton
 approximation of the Hessian that \code{nlminb} builds from successive
-gradients, so it evaluates no Hessian. The second phase starts at the point
-the first phase reached and uses the analytical Hessian, as
-\code{optimizer = "nlminb"} does on its own. Convergence is that of the
-second phase. Intended for models in which one Hessian evaluation costs as
-much as many gradient evaluations. Requires \code{optimizer = "nlminb"}.
-(default FALSE)}
+gradients, so it evaluates no Hessian. The second phase starts at the
+point the first phase reached and uses the analytical Hessian.
+Convergence is that of the second phase.
+\item \code{"never"}: the quasi-Newton run is the whole estimation. No
+Hessian is evaluated, the standard errors of the free parameters are
+\code{NA}, and convergence is that of the quasi-Newton run. Intended for
+fits that need only point estimates, such as bootstrap replicates.
+}
+The last two are for models in which one Hessian evaluation costs as much
+as many gradient evaluations, and they require \code{optimizer = "nlminb"}.}
 
-\item{quasi_newton_max_iter}{Largest number of iterations of the first phase
-(default NULL: the limits of the second phase, 10000 iterations and 5000
-function evaluations). The first phase otherwise stops by the convergence
-tests of \code{nlminb} at their default tolerances.}
+\item{quasi_newton_start}{\code{TRUE} is the same as
+\code{use_hessian = "after_quasi_newton"}. (default FALSE)}
+
+\item{quasi_newton_max_iter}{Largest number of iterations of the quasi-Newton
+run (default NULL: the limits of the Newton run, 10000 iterations and 5000
+function evaluations). The quasi-Newton run otherwise stops by the
+convergence tests of \code{nlminb} at their default tolerances.}
 }
 \value{
 List with parameter estimates, standard errors, log-likelihood, etc.
 \code{hessian_evaluations} is the number of Hessian evaluations of the
-call. With \code{quasi_newton_start = TRUE}, \code{iterations} and
+call, and \code{use_hessian} is the option of the call. With
+\code{use_hessian = "after_quasi_newton"}, \code{iterations} and
 \code{evaluations} describe the second phase, and \code{quasi_newton}
 holds the iterations, evaluations, convergence code, message,
-log-likelihood and seconds of the first phase.
+log-likelihood and seconds of the first phase. With
+\code{use_hessian = "never"}, \code{iterations}, \code{evaluations} and
+\code{convergence} describe the quasi-Newton run, \code{quasi_newton}
+holds the same run, \code{cov_free} is \code{NULL}, and
+\code{std_errors} is \code{NA} for the free parameters.
 }
 \description{
 This function estimates a factor model by optimizing the likelihood using
@@ -113,8 +129,11 @@ This is controlled by the \code{max_restarts} parameter.
 A Hessian is evaluated once per point. The standard errors reuse the Hessian
 that \code{nlminb} evaluated at the estimates, and with \code{verbose = TRUE}
 the first iteration reuses the Hessian of the timing benchmark. With
-\code{quasi_newton_start = TRUE} the benchmark does not time the Hessian, and
-the log reports the time of the first evaluation in the second phase.
+\code{use_hessian = "after_quasi_newton"} the benchmark does not time the
+Hessian, and the log reports the time of the first evaluation in the second
+phase. With \code{use_hessian = "never"} the call evaluates no Hessian, and
+a run that does not converge returns its convergence code without a restart,
+because the restart direction comes from the Hessian.
 }
 \examples{
 \donttest{

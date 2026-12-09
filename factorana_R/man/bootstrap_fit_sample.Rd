@@ -34,7 +34,9 @@ this sample if estimating a later stage).}
 \item{...}{Passed to \code{\link[=estimate_model_rcpp]{estimate_model_rcpp()}} (e.g. \code{optimizer}, \code{parallel},
 \code{init_params}). \code{factor_scores}, \code{factor_ses} and \code{init_factor_scores} hold
 one row per row of \code{data}, and the function keeps the rows of the drawn
-observations.}
+observations. \code{use_hessian = "never"} estimates the sample without any
+Hessian. The fit then has no standard errors of its own, which
+\code{\link[=collect_bootstrap]{collect_bootstrap()}} does not use.}
 
 \item{weight_col}{Name of the temporary weight column added to the data.}
 

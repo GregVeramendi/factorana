@@ -22,7 +22,10 @@ print.factorana_result <- function(x, digits = 4, ...) {
   converged <- (x$convergence == 0)
   cat("Convergence: ", if (converged) "Yes" else "No", "\n")
   cat("Optimizer:   ", x$optimizer, "\n")
-  if (!is.null(x$quasi_newton)) {
+  if (identical(x$use_hessian, "never")) {
+    cat("Hessian:     ", sprintf("never evaluated (quasi-Newton, %d iterations), no standard errors",
+                                 x$iterations), "\n")
+  } else if (!is.null(x$quasi_newton)) {
     cat("Phases:      ", sprintf("quasi-Newton %d iterations, Newton %d iterations",
                                  x$quasi_newton$iterations, x$iterations), "\n")
   }
@@ -136,7 +139,8 @@ summary.factorana_result <- function(object, ...) {
     convergence = object$convergence,
     optimizer = object$optimizer,
     n_params = length(object$estimates),
-    quadrature = object$quadrature
+    quadrature = object$quadrature,
+    use_hessian = object$use_hessian
   )
   class(result) <- "summary.factorana_result"
   result
@@ -163,6 +167,9 @@ print.summary.factorana_result <- function(x, digits = 4, ...) {
   cat("Log-lik:     ", format(round(x$loglik, digits), nsmall = digits), "\n")
   cat("Parameters:  ", x$n_params, "\n")
   if (!is.null(x$quadrature)) cat("Quadrature:  ", .quadrature_label(x$quadrature), "\n")
+  if (identical(x$use_hessian, "never")) {
+    cat("Std. errors: ", "none (use_hessian = \"never\" evaluates no Hessian)", "\n")
+  }
   cat("\n")
 
   # Print coefficient table
@@ -181,7 +188,8 @@ print.summary.factorana_result <- function(x, digits = 4, ...) {
 
     for (i in seq_len(nrow(comp_df))) {
       row <- comp_df[i, ]
-      p_str <- if (row$p_value < 0.0001) "< 0.0001" else format(round(row$p_value, 4), nsmall = 4)
+      # No p-value without a standard error (use_hessian = "never"), or for a parameter fixed at 0
+      p_str <- if (is.na(row$p_value)) "" else if (row$p_value < 0.0001) "< 0.0001" else format(round(row$p_value, 4), nsmall = 4)
       cat(sprintf("  %-23s %10.4f %10.4f %8.3f %8s %s\n",
                   row$param_label,
                   row$estimate,

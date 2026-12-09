@@ -94,6 +94,11 @@ vcov_factorana <- function(object, data,
   n_full    <- length(estimates)
   n_free    <- length(free_idx)
 
+  if (identical(object$use_hessian, "never")) {
+    stop("This fit was estimated with use_hessian = \"never\", so it has no Hessian and no ",
+         "covariance matrix. Refit with use_hessian = \"after_quasi_newton\" or \"always\".",
+         call. = FALSE)
+  }
   if (is.null(bread) || is.null(free_idx)) {
     stop("This fit does not carry the inverse-Hessian covariance needed for a ",
          "sandwich estimator (standard errors may have failed at fit time, or ",

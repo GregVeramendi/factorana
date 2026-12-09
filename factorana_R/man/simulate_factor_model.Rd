@@ -35,7 +35,10 @@ simulate_factor_model(
 \code{object} is a fitted result.}
 
 \item{weights}{Optional resampling weights: a column name in \code{data} or a
-numeric vector of length \code{nrow(data)}.}
+numeric vector of length \code{nrow(data)}. A row is drawn with probability
+proportional to its weight, and a row with weight 0 is never drawn. Pass
+the frequencies of a bootstrap sample to draw the units of that sample
+(see the section on bootstrap samples).}
 
 \item{seed}{Optional integer seed.}
 
@@ -215,7 +218,23 @@ same draws. The extreme-value shocks of the type-probability model are drawn
 last, conditional on the drawn type.
 }
 
+\section{Bootstrap samples}{
+
+The simulation of a bootstrap sample draws its units from the rows of that
+sample, so that the simulated covariates vary across samples as the
+estimates do. \code{\link[=bootstrap_simulate_sample]{bootstrap_simulate_sample()}} does this from the saved
+samples, and \code{weights = samples$weights[, b]} is the same call written out.
+Without \code{weights} the units are drawn from every row of \code{data}, whatever
+sample the estimates come from, and the function warns when \code{object} is a
+fit of \code{\link[=bootstrap_fit_sample]{bootstrap_fit_sample()}}.
+
+The draws of the factors, the types and the shocks do not depend on
+\code{weights}. With one \code{seed}, unit \code{i} has the same draws in the simulation of
+the full sample and in the simulation of every bootstrap sample, and only
+the row that supplies its covariates differs.
+}
+
 \seealso{
 \code{\link[=estimate_model_rcpp]{estimate_model_rcpp()}}, \code{\link[=write_legacy_simulation_csv]{write_legacy_simulation_csv()}},
-\code{\link[=legacy_param_table]{legacy_param_table()}}
+\code{\link[=legacy_param_table]{legacy_param_table()}}, \code{\link[=bootstrap_simulate_sample]{bootstrap_simulate_sample()}}
 }

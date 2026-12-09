@@ -449,6 +449,8 @@ void FactorModel::SetParameterConstraints(const std::vector<bool>& fixed)
         }
     }
 
+    UpdateFixedModelDerivativeNeeds();
+
     // Initialize parameter vector with default values
     param.resize(nparam, 0.0);
 
@@ -499,10 +501,53 @@ void FactorModel::SetParameterConstraints(const std::vector<bool>& fixed,
         }
     }
 
+    UpdateFixedModelDerivativeNeeds();
+
     // Initialize parameter vector with provided values
     // For free parameters, these are defaults (will be overwritten by optimizer)
     // For fixed parameters, these values are used permanently
     param = fixed_values;
+}
+
+void FactorModel::UpdateFixedModelDerivativeNeeds()
+{
+    // A model held fixed from an earlier stage is evaluated for its likelihood only (flag 1),
+    // which leaves its dL/df and its Hessian uncomputed. That is right only when no parameter
+    // that needs a gradient depends on them. The parameters of the factor distribution do:
+    // factor variances and correlations, mixture means and weights, structural-equation
+    // parameters and factor-mean coefficients all enter through the factor values, so their
+    // derivatives sum dL/df over every model. The type-probability parameters are the
+    // exception: their derivatives use the likelihood of each model, not its derivatives.
+    std::vector<char> needs_grad(nparam, 0);
+    for (size_t k = 0; k < gradparlist.size(); k++) needs_grad[gradparlist[k]] = 1;
+
+    std::vector<char> in_model(nparam, 0);
+    for (size_t imod = 0; imod < models.size(); imod++) {
+        for (int j = 0; j < param_model_count[imod]; j++) in_model[param_model_start[imod] + j] = 1;
+    }
+
+    bool distribution_param_needs_grad = false;
+    for (int ipar = 0; ipar < static_cast<int>(nparam); ipar++) {
+        if (!needs_grad[ipar] || in_model[ipar]) continue;
+        bool is_type_param = (ntyp > 1 && type_param_start >= 0 &&
+                              ipar >= type_param_start && ipar < type_param_start + ntyp_param);
+        if (!is_type_param) {
+            distribution_param_needs_grad = true;
+            break;
+        }
+    }
+
+    model_needs_derivs.assign(models.size(), distribution_param_needs_grad ? 1 : 0);
+
+    // A model also needs its own derivatives when one of its parameters is tied to a free one
+    for (size_t imod = 0; imod < models.size(); imod++) {
+        for (int j = 0; j < param_model_count[imod]; j++) {
+            if (needs_grad[param_model_start[imod] + j]) {
+                model_needs_derivs[imod] = 1;
+                break;
+            }
+        }
+    }
 }
 
 void FactorModel::SetEqualityConstraints(const std::vector<int>& equality_map)
@@ -535,6 +580,8 @@ void FactorModel::SetEqualityConstraints(const std::vector<int>& equality_map)
 
     // Convert to sorted vector
     gradparlist.assign(grad_params_set.begin(), grad_params_set.end());
+
+    UpdateFixedModelDerivativeNeeds();
 }
 
 void FactorModel::MapFreeToFull(const std::vector<double>& free_params)
@@ -1399,14 +1446,21 @@ void FactorModel::CalcLkhd(const std::vector<double>& free_params,
                     // in the model (handled by setting all_params_fixed flag).
                     int model_flag;
                     if (models[imod]->GetAllParamsFixed()) {
+                        // Until the constraints are set, assume the derivatives are needed
+                        bool needs_derivs = imod >= model_needs_derivs.size() || model_needs_derivs[imod];
                         if (IsSEStructure()) {
                             // SE models: need factor gradients AND factor-factor Hessian
                             // for computing SE parameter derivatives.
                             // The model params are fixed, but we still need modHess for
                             // the factor-factor block (d2L/df_i*df_j) used by SE Hessian.
                             model_flag = iflag;
+                        } else if (needs_derivs) {
+                            // A free parameter of the factor distribution (a factor variance freed
+                            // with free_params, for example) takes its derivatives from dL/df of
+                            // this model too. See UpdateFixedModelDerivativeNeeds().
+                            model_flag = iflag;
                         } else {
-                            // Non-SE: all params fixed means no gradients needed
+                            // Nothing that needs a gradient depends on this model's derivatives
                             model_flag = 1;
                         }
                     } else {
@@ -1429,7 +1483,9 @@ void FactorModel::CalcLkhd(const std::vector<double>& free_params,
                     prob_this_type *= modEval[0];
 
                     // ===== STEP 9: Accumulate gradients for this type =====
-                    if (iflag >= 2) {
+                    // A model evaluated for its likelihood only (model_flag 1) leaves modEval[1..] and
+                    // modHess as the previous model wrote them, so there is nothing of its own to add.
+                    if (model_flag >= 2) {
                         // Gradients w.r.t. factor variances and structure-specific parameters
                         if (IsSEStructure()) {
                             // SE models: f_k = se_intercept + Σ_j se_linear_j * f_j
@@ -1571,7 +1627,7 @@ void FactorModel::CalcLkhd(const std::vector<double>& free_params,
                     }
 
                     // ===== STEP 9: Accumulate Hessians for this type =====
-                    if (iflag == 3 && modHess.size() > 0) {
+                    if (model_flag == 3 && modHess.size() > 0) {
                         // Note: modHess from Model::Eval() only includes base parameters,
                         // not type-specific intercepts
                         bool model_uses_types_hess = models[imod]->GetUseTypes();

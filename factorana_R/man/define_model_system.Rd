@@ -37,9 +37,11 @@ Example: \code{list(c("Y1_loading_1", "Y2_loading_2"), c("Y1_sigma", "Y2_sigma")
 This is useful for measurement invariance constraints in longitudinal models.}
 
 \item{free_params}{Optional. A character vector of parameter names from previous_stage
-that should remain FREE (not fixed) in the current stage. This allows selectively
-freeing specific parameters while keeping others fixed. Commonly used to free
-factor variances while keeping measurement loadings/thresholds fixed.
+that should remain FREE (not fixed) in the current stage. Only parameters of the
+factor distribution can be freed: factor variances, correlations, mixture,
+structural-equation and type-probability parameters. The parameters of the
+previous_stage components (intercepts, coefficients, loadings, sigmas, thresholds)
+stay fixed, and a component parameter named here is an error.
 Example: \code{c("factor_var_1", "factor_var_2")} to free factor variances.
 Only used when previous_stage is provided.}
 }

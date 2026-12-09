@@ -5,6 +5,7 @@
 #   generate_bootstrap_samples()  -- draw and persist the resampling weights once
 #   bootstrap_fit_sample()        -- estimate ONE stage for ONE sample (idempotent)
 #   collect_bootstrap()           -- read finished samples -> SE + percentile CIs
+#   bootstrap_simulate_sample()   -- simulate ONE sample, its units drawn from that sample
 #   bootstrap_factorana()         -- single-node convenience driver over the above
 #
 # The samples are one object in one file (bootstrap_samples.rds): an integer matrix with one
@@ -170,7 +171,9 @@ bootstrap_samples_of_dir <- function(data, R, cluster, dir, seed, id_var = NULL)
 #' @param ... Passed to [estimate_model_rcpp()] (e.g. `optimizer`, `parallel`,
 #'   `init_params`). `factor_scores`, `factor_ses` and `init_factor_scores` hold
 #'   one row per row of `data`, and the function keeps the rows of the drawn
-#'   observations.
+#'   observations. `use_hessian = "never"` estimates the sample without any
+#'   Hessian. The fit then has no standard errors of its own, which
+#'   [collect_bootstrap()] does not use.
 #' @param weight_col Name of the temporary weight column added to the data.
 #' @param overwrite If `TRUE`, re-estimate even if the output file exists.
 #' @return Invisibly, the path to the written result file.
@@ -188,27 +191,10 @@ bootstrap_fit_sample <- function(model_system, data, samples, sample_id,
   if (file.exists(out_file) && !overwrite) return(invisible(out_file))
 
   sample_id <- as.integer(sample_id)
-  if (sample_id < 1L || sample_id > samples$R) {
-    stop("`sample_id` (", sample_id, ") out of range 1..", samples$R, ".")
-  }
-  if (nrow(data) != samples$nobs) {
-    stop("nrow(data) (", nrow(data), ") does not match the sampled nobs (",
-         samples$nobs, ").")
-  }
   if (weight_col %in% colnames(data)) {
     stop("`weight_col` ('", weight_col, "') already exists in `data`; choose another.")
   }
-  if (!is.null(samples$id_var)) {
-    if (!samples$id_var %in% colnames(data)) {
-      stop("The samples were drawn with id_var = '", samples$id_var, "', which is not a column of `data`.")
-    }
-    if (!identical(as.character(data[[samples$id_var]]), as.character(samples$ids))) {
-      stop("The rows of `data` are not the rows the samples were drawn for: '", samples$id_var,
-           "' has other values or another order.")
-    }
-  }
-
-  w <- samples$weights[, sample_id]
+  w <- bootstrap_sample_frequencies(samples, sample_id, data)
   keep <- w > 0L
   data_b <- data[keep, , drop = FALSE]
   data_b[[weight_col]] <- w[keep]
@@ -234,6 +220,76 @@ bootstrap_fit_sample <- function(model_system, data, samples, sample_id,
   fit$bootstrap_sample_id <- sample_id
   saveRDS(fit, out_file)
   invisible(out_file)
+}
+
+# The frequencies of one bootstrap sample, one per row of `data`, after checking that `data`
+# are the rows the samples were drawn for.
+bootstrap_sample_frequencies <- function(samples, sample_id, data) {
+  if (length(sample_id) != 1L || is.na(sample_id) || sample_id < 1L || sample_id > samples$R) {
+    stop("`sample_id` (", sample_id, ") out of range 1..", samples$R, ".")
+  }
+  if (nrow(data) != samples$nobs) {
+    stop("nrow(data) (", nrow(data), ") does not match the sampled nobs (",
+         samples$nobs, ").")
+  }
+  if (!is.null(samples$id_var)) {
+    if (!samples$id_var %in% colnames(data)) {
+      stop("The samples were drawn with id_var = '", samples$id_var, "', which is not a column of `data`.")
+    }
+    if (!identical(as.character(data[[samples$id_var]]), as.character(samples$ids))) {
+      stop("The rows of `data` are not the rows the samples were drawn for: '", samples$id_var,
+           "' has other values or another order.")
+    }
+  }
+  samples$weights[, sample_id]
+}
+
+#' Simulate one bootstrap sample, its units drawn from that sample
+#'
+#' Calls [simulate_factor_model()] with the frequencies of bootstrap sample
+#' `sample_id` as resampling weights. A simulated unit takes its covariates
+#' from a row of `data` drawn with probability proportional to the number of
+#' times the row enters the sample, so a row the sample leaves out is never
+#' drawn. The simulated data of a sample then reflect its estimates and its
+#' observations, as every other step of the bootstrap does.
+#'
+#' With the same `seed` for every sample, unit `i` has the same factor, type
+#' and shock draws in every sample and in the simulation of the full sample
+#' (a call of [simulate_factor_model()] without `weights`). Only the row that
+#' supplies its covariates differs.
+#'
+#' @param object The fit of this sample (the `factorana_result` saved by
+#'   [bootstrap_fit_sample()]), or a `model_system` with `params` in `...`.
+#'   The function stops when a fit belongs to another sample.
+#' @param data The full data frame the samples were drawn for, one row per
+#'   observation. It can be a copy prepared for the simulation (recoded
+#'   missing values, for example) with the same rows in the same order.
+#' @param samples A `factorana_boot_samples` object or a path to a
+#'   `bootstrap_samples.rds` file.
+#' @param sample_id Integer replicate index (1..R).
+#' @param ... Passed to [simulate_factor_model()] (`n`, `seed`, `layout`,
+#'   `detail`, `csv_file`, `rds_file` and the others). `weights` is set by this
+#'   function.
+#' @return The simulated table of [simulate_factor_model()].
+#' @seealso [simulate_factor_model()], [bootstrap_fit_sample()],
+#'   [generate_bootstrap_samples()]
+#' @export
+bootstrap_simulate_sample <- function(object, data, samples, sample_id, ...) {
+  if (is.character(samples)) samples <- readRDS(samples)
+  if (!inherits(samples, "factorana_boot_samples")) {
+    stop("`samples` must be a factorana_boot_samples object or a path to one.")
+  }
+  if ("weights" %in% names(list(...))) {
+    stop("bootstrap_simulate_sample() sets `weights` to the frequencies of the sample. ",
+         "Call simulate_factor_model() to give other weights.")
+  }
+  sample_id <- as.integer(sample_id)
+  w <- bootstrap_sample_frequencies(samples, sample_id, data)
+  fit_id <- if (inherits(object, "factorana_result")) object$bootstrap_sample_id else NULL
+  if (!is.null(fit_id) && !identical(as.integer(fit_id), sample_id)) {
+    stop("`object` is the fit of bootstrap sample ", fit_id, ", and `sample_id` is ", sample_id, ".")
+  }
+  simulate_factor_model(object, data, weights = w, ...)
 }
 
 #' Collect finished bootstrap samples into standard errors and intervals

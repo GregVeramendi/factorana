@@ -1173,19 +1173,28 @@ print_adaptive_quadrature_summary <- function(factor_ses, factor_vars, threshold
 #'   a run stopped while saving leaves the previous checkpoint. Read it with
 #'   [read_checkpoint()] and pass its parameters as \code{init_params} to
 #'   restart. (default NULL = no checkpointing)
-#' @param quasi_newton_start If \code{TRUE}, \code{nlminb} runs in two phases.
-#'   The first phase uses the analytical gradient and the quasi-Newton
-#'   approximation of the Hessian that \code{nlminb} builds from successive
-#'   gradients, so it evaluates no Hessian. The second phase starts at the point
-#'   the first phase reached and uses the analytical Hessian, as
-#'   \code{optimizer = "nlminb"} does on its own. Convergence is that of the
-#'   second phase. Intended for models in which one Hessian evaluation costs as
-#'   much as many gradient evaluations. Requires \code{optimizer = "nlminb"}.
-#'   (default FALSE)
-#' @param quasi_newton_max_iter Largest number of iterations of the first phase
-#'   (default NULL: the limits of the second phase, 10000 iterations and 5000
-#'   function evaluations). The first phase otherwise stops by the convergence
-#'   tests of \code{nlminb} at their default tolerances.
+#' @param use_hessian When \code{nlminb} evaluates the analytical Hessian. One of
+#'   \itemize{
+#'     \item \code{"always"} (default): at every iteration, from the start values.
+#'     \item \code{"after_quasi_newton"}: \code{nlminb} runs in two phases. The
+#'       first phase uses the analytical gradient and the quasi-Newton
+#'       approximation of the Hessian that \code{nlminb} builds from successive
+#'       gradients, so it evaluates no Hessian. The second phase starts at the
+#'       point the first phase reached and uses the analytical Hessian.
+#'       Convergence is that of the second phase.
+#'     \item \code{"never"}: the quasi-Newton run is the whole estimation. No
+#'       Hessian is evaluated, the standard errors of the free parameters are
+#'       \code{NA}, and convergence is that of the quasi-Newton run. Intended for
+#'       fits that need only point estimates, such as bootstrap replicates.
+#'   }
+#'   The last two are for models in which one Hessian evaluation costs as much
+#'   as many gradient evaluations, and they require \code{optimizer = "nlminb"}.
+#' @param quasi_newton_start \code{TRUE} is the same as
+#'   \code{use_hessian = "after_quasi_newton"}. (default FALSE)
+#' @param quasi_newton_max_iter Largest number of iterations of the quasi-Newton
+#'   run (default NULL: the limits of the Newton run, 10000 iterations and 5000
+#'   function evaluations). The quasi-Newton run otherwise stops by the
+#'   convergence tests of \code{nlminb} at their default tolerances.
 #'
 #' @details
 #' For maximum efficiency, use \code{optimizer = "nlminb"} or \code{optimizer = "trust"}
@@ -1199,15 +1208,23 @@ print_adaptive_quadrature_summary <- function(factor_ses, factor_vars, threshold
 #' A Hessian is evaluated once per point. The standard errors reuse the Hessian
 #' that \code{nlminb} evaluated at the estimates, and with \code{verbose = TRUE}
 #' the first iteration reuses the Hessian of the timing benchmark. With
-#' \code{quasi_newton_start = TRUE} the benchmark does not time the Hessian, and
-#' the log reports the time of the first evaluation in the second phase.
+#' \code{use_hessian = "after_quasi_newton"} the benchmark does not time the
+#' Hessian, and the log reports the time of the first evaluation in the second
+#' phase. With \code{use_hessian = "never"} the call evaluates no Hessian, and
+#' a run that does not converge returns its convergence code without a restart,
+#' because the restart direction comes from the Hessian.
 #'
 #' @return List with parameter estimates, standard errors, log-likelihood, etc.
 #'   \code{hessian_evaluations} is the number of Hessian evaluations of the
-#'   call. With \code{quasi_newton_start = TRUE}, \code{iterations} and
+#'   call, and \code{use_hessian} is the option of the call. With
+#'   \code{use_hessian = "after_quasi_newton"}, \code{iterations} and
 #'   \code{evaluations} describe the second phase, and \code{quasi_newton}
 #'   holds the iterations, evaluations, convergence code, message,
-#'   log-likelihood and seconds of the first phase.
+#'   log-likelihood and seconds of the first phase. With
+#'   \code{use_hessian = "never"}, \code{iterations}, \code{evaluations} and
+#'   \code{convergence} describe the quasi-Newton run, \code{quasi_newton}
+#'   holds the same run, \code{cov_free} is \code{NULL}, and
+#'   \code{std_errors} is \code{NA} for the free parameters.
 #' @examples
 #' \donttest{
 #' # Simulate a simple one-factor model with two linear indicators
@@ -1242,6 +1259,7 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
                                 factor_vars = NULL,
                                 init_factor_scores = NULL,
                                 checkpoint_file = NULL,
+                                use_hessian = c("always", "after_quasi_newton", "never"),
                                 quasi_newton_start = FALSE,
                                 quasi_newton_max_iter = NULL) {
 
@@ -1260,12 +1278,24 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
     control <- define_estimation_control()
   }
 
-  # Quasi-Newton first phase of nlminb
+  # When nlminb evaluates the analytical Hessian: at every iteration, after a quasi-Newton
+  # phase, or never. quasi_newton_start = TRUE is the second of the three.
+  use_hessian_given <- !missing(use_hessian)
+  use_hessian <- match.arg(use_hessian)
   if (!is.logical(quasi_newton_start) || length(quasi_newton_start) != 1L || is.na(quasi_newton_start)) {
     stop("'quasi_newton_start' must be TRUE or FALSE")
   }
-  if (quasi_newton_start && !identical(optimizer, "nlminb")) {
-    stop("quasi_newton_start = TRUE requires optimizer = \"nlminb\"")
+  if (quasi_newton_start) {
+    if (use_hessian_given && use_hessian != "after_quasi_newton") {
+      stop("quasi_newton_start = TRUE is use_hessian = \"after_quasi_newton\", and the call gives ",
+           "use_hessian = \"", use_hessian, "\"")
+    }
+    use_hessian <- "after_quasi_newton"
+  }
+  quasi_newton_start <- use_hessian == "after_quasi_newton"
+  no_hessian <- use_hessian == "never"
+  if (use_hessian != "always" && !identical(optimizer, "nlminb")) {
+    stop("use_hessian = \"", use_hessian, "\" requires optimizer = \"nlminb\"")
   }
   if (!is.null(quasi_newton_max_iter)) {
     if (!is.numeric(quasi_newton_max_iter) || length(quasi_newton_max_iter) != 1L ||
@@ -1273,8 +1303,9 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
         quasi_newton_max_iter != round(quasi_newton_max_iter)) {
       stop("'quasi_newton_max_iter' must be a positive whole number")
     }
-    if (!quasi_newton_start) {
-      stop("'quasi_newton_max_iter' is used only with quasi_newton_start = TRUE")
+    if (use_hessian == "always") {
+      stop("'quasi_newton_max_iter' is used only with quasi_newton_start = TRUE ",
+           "(use_hessian = \"after_quasi_newton\") or with use_hessian = \"never\"")
     }
   }
 
@@ -1688,8 +1719,9 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
     })[3]
 
     # Benchmark Hessian. The quasi-Newton first phase needs no Hessian at the starting point,
-    # so the evaluation is left to the second phase, which reports its time.
-    if (!quasi_newton_start) {
+    # so the evaluation is left to the second phase, which reports its time. With
+    # use_hessian = "never" no Hessian is evaluated at all.
+    if (!quasi_newton_start && !no_hessian) {
       t_hess <- system.time({
         if (!is.null(cl)) {
           hess_parts <- parallel::clusterEvalQ(cl, {
@@ -1714,7 +1746,9 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
 
     message(sprintf("  Log-likelihood:  %.3f sec", t_loglik))
     message(sprintf("  Gradient:        %.3f sec", t_grad))
-    if (quasi_newton_start) {
+    if (no_hessian) {
+      message("  Hessian:         not evaluated (use_hessian = \"never\")")
+    } else if (quasi_newton_start) {
       message("  Hessian:         timed at its first evaluation, in the second phase")
     } else {
       message(sprintf("  Hessian:         %.3f sec", t_hess))
@@ -2007,10 +2041,14 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
 
     } else if (optimizer == "nlminb") {
       quasi_newton_info <- NULL
-      if (quasi_newton_start && length(start_params) > 0) {
-        # First phase: the same nlminb call without the Hessian. nlminb then keeps a
-        # quasi-Newton approximation that it updates from successive gradients.
-        if (verbose_opt) message("  Phase 1: quasi-Newton, analytical gradient, no Hessian evaluation")
+      if ((quasi_newton_start || no_hessian) && length(start_params) > 0) {
+        # The same nlminb call without the Hessian. nlminb then keeps a quasi-Newton
+        # approximation that it updates from successive gradients. This is the first phase of
+        # use_hessian = "after_quasi_newton" and the whole run of use_hessian = "never".
+        if (verbose_opt) {
+          message(if (no_hessian) "  Quasi-Newton only: analytical gradient, no Hessian evaluation"
+                  else "  Phase 1: quasi-Newton, analytical gradient, no Hessian evaluation")
+        }
         qn_control <- list(trace = 0, eval.max = 5000, iter.max = 10000)
         if (!is.null(quasi_newton_max_iter)) qn_control$iter.max <- quasi_newton_max_iter
         checkpoint_env$quasi_newton <- TRUE
@@ -2036,6 +2074,21 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
           loglik = -qn_result$objective,
           seconds = as.numeric(difftime(Sys.time(), qn_start_time, units = "secs"))
         )
+        if (no_hessian) {
+          if (verbose_opt) {
+            message(sprintf("  Quasi-Newton run ended after %d iterations and %.1f seconds: loglik = %.4f (%s)",
+                            quasi_newton_info$iterations, quasi_newton_info$seconds,
+                            quasi_newton_info$loglik, quasi_newton_info$message))
+          }
+          return(list(
+            par = qn_result$par,
+            value = qn_result$objective,
+            convergence = qn_result$convergence,
+            iterations = qn_result$iterations,
+            evaluations = qn_result$evaluations,
+            quasi_newton = quasi_newton_info
+          ))
+        }
         if (verbose_opt) {
           message(sprintf("  Phase 1 ended after %d iterations and %.1f seconds: loglik = %.4f (%s)",
                           quasi_newton_info$iterations, quasi_newton_info$seconds,
@@ -2045,6 +2098,11 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
         start_params <- qn_result$par
         checkpoint_env$iteration <- 0L
         hess_env$report_time <- TRUE
+      } else if (no_hessian) {
+        # No free parameter: nothing to optimize, and no Hessian to evaluate
+        return(list(par = start_params, value = objective_fn(start_params), convergence = 0L,
+                    iterations = 0L, evaluations = c("function" = 1L, gradient = 0L),
+                    quasi_newton = NULL))
       } else if (verbose_opt) {
         message("  Using analytical gradient and Hessian")
       }
@@ -2127,8 +2185,9 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
   loglik <- -opt_result$value
   convergence <- opt_result$convergence
 
-  # Eigenvector-based restart loop
-  if (max_restarts > 0 && !is_converged(convergence)) {
+  # Eigenvector-based restart loop. A restart direction comes from the Hessian, so
+  # use_hessian = "never" has none.
+  if (max_restarts > 0 && !no_hessian && !is_converged(convergence)) {
     for (restart in seq_len(max_restarts)) {
       if (verbose) {
         message(sprintf("  Optimization did not converge. Attempting eigenvector-based restart %d/%d...",
@@ -2178,6 +2237,34 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
   # Apply equality constraints to final estimates
   estimates <- apply_equality_constraints(estimates)
 
+  # Standard errors of the fixed parameters: zero, or those of the earlier stage (matched by name)
+  set_fixed_std_errors <- function(std_errors) {
+    std_errors[which(param_constraints$param_fixed)] <- 0.0
+    if (!is.null(model_system$previous_stage_info)) {
+      fixed_param_names <- model_system$previous_stage_info$fixed_param_names
+      fixed_std_errors <- model_system$previous_stage_info$fixed_std_errors
+
+      if (length(fixed_param_names) > 0 && length(fixed_std_errors) == length(fixed_param_names)) {
+        # Match fixed parameter names to indices in current model
+        fixed_indices <- match(fixed_param_names, param_names)
+        valid_matches <- !is.na(fixed_indices)
+
+        if (any(valid_matches)) {
+          std_errors[fixed_indices[valid_matches]] <- fixed_std_errors[valid_matches]
+        }
+      }
+    }
+    std_errors
+  }
+
+  if (no_hessian) {
+  # use_hessian = "never": no Hessian, so no standard errors for the free parameters
+  std_errors <- rep(NA_real_, length(estimates))
+  names(std_errors) <- names(estimates)
+  cov_free <- NULL
+  if (length(estimates_free) > 0) std_errors <- set_fixed_std_errors(std_errors)
+  if (verbose) message("No standard errors: use_hessian = \"never\" evaluates no Hessian")
+  } else {
   # Compute Hessian for standard errors
   # C++ expects FREE params only
   if (!is.null(hess_env$packed) && identical(unname(estimates_free), hess_env$par)) {
@@ -2305,23 +2392,7 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
 
       # Fixed parameters have zero standard error
       # Exception: previous_stage parameters should retain their SEs
-      std_errors[fixed_params] <- 0.0
-
-      # If we have previous_stage, use those standard errors (match by name)
-      if (!is.null(model_system$previous_stage_info)) {
-        fixed_param_names <- model_system$previous_stage_info$fixed_param_names
-        fixed_std_errors <- model_system$previous_stage_info$fixed_std_errors
-
-        if (length(fixed_param_names) > 0 && length(fixed_std_errors) == length(fixed_param_names)) {
-          # Match fixed parameter names to indices in current model
-          fixed_indices <- match(fixed_param_names, param_names)
-          valid_matches <- !is.na(fixed_indices)
-
-          if (any(valid_matches)) {
-            std_errors[fixed_indices[valid_matches]] <- fixed_std_errors[valid_matches]
-          }
-        }
-      }
+      std_errors <- set_fixed_std_errors(std_errors)
 
       # Check for problematic standard errors
       if (verbose) {
@@ -2346,6 +2417,7 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
       warning("Could not compute standard errors: ", e$message)
     }
   })
+  }  # end of the standard errors from the Hessian
 
   # Calculate total optimization time
   optimization_end_time <- Sys.time()
@@ -2412,8 +2484,10 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
     n_restarts = n_restarts_used,
     iterations = opt_result$iterations,
     evaluations = opt_result$evaluations,
-    # Hessian evaluations of the whole call, and the first phase of quasi_newton_start = TRUE
+    # Hessian evaluations of the whole call, the option that governs them, and the
+    # quasi-Newton run of use_hessian = "after_quasi_newton" or "never"
     hessian_evaluations = hess_env$n_evals,
+    use_hessian = use_hessian,
     quasi_newton = opt_result$quasi_newton,
     optimization_time = optimization_time_secs,
     model_system = model_system,

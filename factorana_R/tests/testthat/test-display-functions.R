@@ -57,6 +57,38 @@ test_that("summary.factorana_result works without error", {
   expect_true(any(grepl("Factor Model Estimation Results", output)))
 })
 
+test_that("print(summary()) works for a coefficient fixed at 0", {
+  # A parameter fixed at 0 has estimate 0 and standard error 0, so its z value is NaN and it
+  # has no p-value. The summary used to stop on that row.
+  set.seed(3)
+  n <- 300
+  f <- rnorm(n)
+  dat <- data.frame(intercept = 1, x = rnorm(n),
+                    y1 = f + rnorm(n, 0, 0.5),
+                    y2 = 0.8 * f + rnorm(n, 0, 0.5),
+                    y3 = 0.6 * f + rnorm(n, 0, 0.5))
+  fm <- define_factor_model(n_factors = 1)
+  mc <- function(y, norm, cov = "intercept") {
+    define_model_component(y, dat, y, fm, covariates = cov, model_type = "linear",
+                           loading_normalization = norm)
+  }
+  m3 <- fix_coefficient(mc("y3", NA_real_, c("intercept", "x")), "x", 0)
+  ms <- define_model_system(components = list(mc("y1", 1), mc("y2", NA_real_), m3), factor = fm)
+  ctrl <- define_estimation_control(n_quad_points = 8, num_cores = 1)
+  result <- estimate_model_rcpp(ms, dat, control = ctrl, parallel = FALSE,
+                                optimizer = "nlminb", verbose = FALSE)
+  expect_equal(result$convergence, 0)
+  expect_equal(unname(result$estimates["y3_x"]), 0)
+  expect_equal(unname(result$std_errors["y3_x"]), 0)
+
+  output <- capture.output(print(summary(result)))
+  row <- grep("y3_x", output, value = TRUE)
+  expect_length(row, 1)
+  expect_match(row, "0\\.0000 +0\\.0000 +NaN")
+  expect_true(any(grepl("y3_loading_1", output)))
+  expect_true(any(grepl("Signif. codes", output)))
+})
+
 test_that("components_table returns data.frame", {
   result <- create_test_result()
 
