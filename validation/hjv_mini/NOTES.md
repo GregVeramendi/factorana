@@ -778,7 +778,11 @@ sockets; MPI: `MPI_Bcast` + `MPI_Reduce`, shared memory).
 ## T14 (December 8, 2026): the simulation of bootstrap samples, units drawn from each sample (`t14_bootstrap_simulation.R`)
 - Why: a bootstrap replicate re-estimates the model on a resample of the men, and its simulation should draw the
   simulated men from that resample. `simulate_factor_model()` without `weights` draws them from every row of the data,
-  as the legacy `TMinLkhd::Simulate()` does, so the simulated covariates are the same in every replicate. 1.8.7 adds
+  as the legacy `TMinLkhd::Simulate()` does, so the simulated covariates are the same in every replicate. (The legacy
+  code never reads the bootstrap frequencies in its draw. With `UseWeights()` it accepts a drawn row with probability
+  weight / largest weight, `libraries/TMinLkhd.cc`, lines 3230 to 3260. The mini model has no weight variable, so its
+  rows are drawn with one probability. Since 1.8.8 the R function also draws in proportion to the weight variable of
+  a model that has one.) 1.8.7 adds
   `bootstrap_simulate_sample()`, which passes the frequencies of the sample as `weights`. The questions are whether
   the common random numbers survive the weighted draw, and how much simulation noise the draw of men adds to a
   standard deviation taken across samples.
