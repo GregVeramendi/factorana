@@ -192,17 +192,119 @@ static inline void apply_fix_factor_param(
 }
 
 
+// Centered values of the covariates named in `cov_names` (the factor-mean covariates or the SE
+// covariates), one row per row of `data_mat`. With `centers`, a named vector, a covariate is
+// centered at the value stored under its name. Without `centers` it is centered at its mean
+// over the rows of `data_mat`, and a covariate without variation over those rows stops.
+// A caller that holds a part of the sample (a parallel worker, a factor score for a subset)
+// must pass `centers`: the mean over its rows is not the mean over the sample, and a covariate
+// can be constant within a block of rows. The caller then checks the variation itself.
+static std::vector<std::vector<double>> centered_covariates(
+        const NumericMatrix& data_mat, const CharacterVector& col_names,
+        const CharacterVector& cov_names, const Nullable<NumericVector>& centers,
+        const std::string& label, const std::string& arg_name) {
+    int n_obs = data_mat.nrow();
+    int n_cov = cov_names.size();
+
+    // Column of each covariate
+    std::vector<int> cov_indices(n_cov);
+    for (int j = 0; j < n_cov; j++) {
+        std::string cov_name = as<std::string>(cov_names[j]);
+        int idx = -1;
+        for (int k = 0; k < col_names.size(); k++) {
+            if (std::string(col_names[k]) == cov_name) {
+                idx = k;
+                break;
+            }
+        }
+        if (idx == -1) {
+            Rcpp::stop(label + " '" + cov_name + "' not found in data");
+        }
+        cov_indices[j] = idx;
+    }
+
+    // Centering value of each covariate
+    std::vector<double> cov_center(n_cov, 0.0);
+    bool centers_given = centers.isNotNull();
+    if (centers_given) {
+        NumericVector cv(centers);
+        SEXP cv_names_sexp = Rf_getAttrib(cv, R_NamesSymbol);
+        if (Rf_isNull(cv_names_sexp)) {
+            Rcpp::stop("covariate_centers must be a named numeric vector");
+        }
+        CharacterVector cv_names(cv_names_sexp);
+        for (int j = 0; j < n_cov; j++) {
+            std::string cov_name = as<std::string>(cov_names[j]);
+            int pos = -1;
+            for (int k = 0; k < cv_names.size(); k++) {
+                if (std::string(cv_names[k]) == cov_name) {
+                    pos = k;
+                    break;
+                }
+            }
+            if (pos == -1) {
+                Rcpp::stop("covariate_centers holds no value for " + label + " '" + cov_name + "'");
+            }
+            cov_center[j] = cv[pos];
+        }
+    } else {
+        for (int i = 0; i < n_obs; i++) {
+            for (int j = 0; j < n_cov; j++) {
+                cov_center[j] += data_mat(i, cov_indices[j]);
+            }
+        }
+        for (int j = 0; j < n_cov; j++) {
+            cov_center[j] /= static_cast<double>(n_obs);
+        }
+    }
+
+    // Center
+    std::vector<std::vector<double>> covariate_data(n_obs, std::vector<double>(n_cov));
+    std::vector<double> cov_var(n_cov, 0.0);
+    for (int i = 0; i < n_obs; i++) {
+        for (int j = 0; j < n_cov; j++) {
+            double centered = data_mat(i, cov_indices[j]) - cov_center[j];
+            covariate_data[i][j] = centered;
+            cov_var[j] += centered * centered;
+        }
+    }
+
+    // A covariate without variation has no identified coefficient. With `centers` the rows
+    // here can be a part of the sample, so the caller makes this check over the sample.
+    if (!centers_given) {
+        for (int j = 0; j < n_cov; j++) {
+            cov_var[j] /= static_cast<double>(n_obs);
+            if (cov_var[j] < 1e-10) {
+                std::string cov_name = as<std::string>(cov_names[j]);
+                Rcpp::stop(label + " '" + cov_name + "' has near-zero variance " +
+                          "(variance = " + std::to_string(cov_var[j]) + "). " +
+                          "This covariate is constant or near-constant and its coefficient " +
+                          "is not identified. Remove it from " + arg_name + ".");
+            }
+        }
+    }
+
+    return covariate_data;
+}
+
+
 //' Initialize a FactorModel C++ object from R model system
 //'
 //' @param model_system R model_system object
 //' @param data Data frame or matrix with all variables
 //' @param n_quad Number of quadrature points
 //' @param init_params Optional initial parameter vector (used to set fixed parameter values)
+//' @param covariate_centers Optional named numeric vector: the value at which each
+//'   factor-mean covariate and each SE covariate is centered. Without it a covariate is
+//'   centered at its mean over the rows of `data`. A caller that passes a part of the
+//'   sample (a block of rows for a parallel worker, a subset for factor scores) must pass
+//'   the centering values of the whole sample.
 //' @return External pointer to FactorModel object
 //' @export
 // [[Rcpp::export]]
 SEXP initialize_factor_model_cpp(List model_system, SEXP data, int n_quad = 8,
-                                  Nullable<NumericVector> init_params = R_NilValue) {
+                                  Nullable<NumericVector> init_params = R_NilValue,
+                                  Nullable<NumericVector> covariate_centers = R_NilValue) {
 
     // Extract factor model information
     List factor_model = model_system["factor"];
@@ -322,57 +424,9 @@ SEXP initialize_factor_model_cpp(List model_system, SEXP data, int n_quad = 8,
         CharacterVector factor_cov_names = factor_model["factor_covariates"];
         int n_cov = factor_cov_names.size();
         if (n_cov > 0) {
-            // Find column indices for factor covariates
-            std::vector<int> factor_cov_indices(n_cov);
-            for (int j = 0; j < n_cov; j++) {
-                std::string cov_name = as<std::string>(factor_cov_names[j]);
-                int idx = -1;
-                for (int k = 0; k < col_names.size(); k++) {
-                    if (std::string(col_names[k]) == cov_name) {
-                        idx = k;
-                        break;
-                    }
-                }
-                if (idx == -1) {
-                    Rcpp::stop("Factor mean covariate '" + cov_name + "' not found in data");
-                }
-                factor_cov_indices[j] = idx;
-            }
-
-            // Extract covariate values and compute means
-            std::vector<double> cov_means(n_cov, 0.0);
-            for (int i = 0; i < n_obs; i++) {
-                for (int j = 0; j < n_cov; j++) {
-                    cov_means[j] += data_mat(i, factor_cov_indices[j]);
-                }
-            }
-            for (int j = 0; j < n_cov; j++) {
-                cov_means[j] /= static_cast<double>(n_obs);
-            }
-
-            // Extract, demean, and check variance
-            std::vector<std::vector<double>> covariate_data(n_obs, std::vector<double>(n_cov));
-            std::vector<double> cov_var(n_cov, 0.0);
-            for (int i = 0; i < n_obs; i++) {
-                for (int j = 0; j < n_cov; j++) {
-                    double demeaned = data_mat(i, factor_cov_indices[j]) - cov_means[j];
-                    covariate_data[i][j] = demeaned;
-                    cov_var[j] += demeaned * demeaned;
-                }
-            }
-
-            // Check for near-zero variance (constant covariates)
-            for (int j = 0; j < n_cov; j++) {
-                cov_var[j] /= static_cast<double>(n_obs);
-                if (cov_var[j] < 1e-10) {
-                    std::string cov_name = as<std::string>(factor_cov_names[j]);
-                    Rcpp::stop("Factor mean covariate '" + cov_name + "' has near-zero variance " +
-                              "(variance = " + std::to_string(cov_var[j]) + "). " +
-                              "This covariate is constant or near-constant and its coefficient " +
-                              "is not identified. Remove it from factor_covariates.");
-                }
-            }
-
+            std::vector<std::vector<double>> covariate_data = centered_covariates(
+                data_mat, col_names, factor_cov_names, covariate_centers,
+                "Factor mean covariate", "factor_covariates");
             fm->SetFactorMeanCovariates(covariate_data);
         }
     }
@@ -384,57 +438,9 @@ SEXP initialize_factor_model_cpp(List model_system, SEXP data, int n_quad = 8,
         CharacterVector se_cov_names = factor_model["se_covariates"];
         int n_cov = se_cov_names.size();
         if (n_cov > 0) {
-            // Find column indices for SE covariates
-            std::vector<int> se_cov_indices(n_cov);
-            for (int j = 0; j < n_cov; j++) {
-                std::string cov_name = as<std::string>(se_cov_names[j]);
-                int idx = -1;
-                for (int k = 0; k < col_names.size(); k++) {
-                    if (std::string(col_names[k]) == cov_name) {
-                        idx = k;
-                        break;
-                    }
-                }
-                if (idx == -1) {
-                    Rcpp::stop("SE covariate '" + cov_name + "' not found in data");
-                }
-                se_cov_indices[j] = idx;
-            }
-
-            // Extract covariate values and compute means
-            std::vector<double> cov_means(n_cov, 0.0);
-            for (int i = 0; i < n_obs; i++) {
-                for (int j = 0; j < n_cov; j++) {
-                    cov_means[j] += data_mat(i, se_cov_indices[j]);
-                }
-            }
-            for (int j = 0; j < n_cov; j++) {
-                cov_means[j] /= static_cast<double>(n_obs);
-            }
-
-            // Extract, demean, and check variance
-            std::vector<std::vector<double>> se_covariate_data(n_obs, std::vector<double>(n_cov));
-            std::vector<double> cov_var(n_cov, 0.0);
-            for (int i = 0; i < n_obs; i++) {
-                for (int j = 0; j < n_cov; j++) {
-                    double demeaned = data_mat(i, se_cov_indices[j]) - cov_means[j];
-                    se_covariate_data[i][j] = demeaned;
-                    cov_var[j] += demeaned * demeaned;
-                }
-            }
-
-            // Check for near-zero variance (constant covariates)
-            for (int j = 0; j < n_cov; j++) {
-                cov_var[j] /= static_cast<double>(n_obs);
-                if (cov_var[j] < 1e-10) {
-                    std::string cov_name = as<std::string>(se_cov_names[j]);
-                    Rcpp::stop("SE covariate '" + cov_name + "' has near-zero variance " +
-                              "(variance = " + std::to_string(cov_var[j]) + "). " +
-                              "This covariate is constant or near-constant and its coefficient " +
-                              "is not identified. Remove it from se_covariates.");
-                }
-            }
-
+            std::vector<std::vector<double>> se_covariate_data = centered_covariates(
+                data_mat, col_names, se_cov_names, covariate_centers,
+                "SE covariate", "se_covariates");
             fm->SetSECovariates(se_covariate_data);
         }
     }

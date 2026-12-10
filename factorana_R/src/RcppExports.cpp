@@ -23,8 +23,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // initialize_factor_model_cpp
-SEXP initialize_factor_model_cpp(List model_system, SEXP data, int n_quad, Nullable<NumericVector> init_params);
-RcppExport SEXP _factorana_initialize_factor_model_cpp(SEXP model_systemSEXP, SEXP dataSEXP, SEXP n_quadSEXP, SEXP init_paramsSEXP) {
+SEXP initialize_factor_model_cpp(List model_system, SEXP data, int n_quad, Nullable<NumericVector> init_params, Nullable<NumericVector> covariate_centers);
+RcppExport SEXP _factorana_initialize_factor_model_cpp(SEXP model_systemSEXP, SEXP dataSEXP, SEXP n_quadSEXP, SEXP init_paramsSEXP, SEXP covariate_centersSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -32,7 +32,8 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< SEXP >::type data(dataSEXP);
     Rcpp::traits::input_parameter< int >::type n_quad(n_quadSEXP);
     Rcpp::traits::input_parameter< Nullable<NumericVector> >::type init_params(init_paramsSEXP);
-    rcpp_result_gen = Rcpp::wrap(initialize_factor_model_cpp(model_system, data, n_quad, init_params));
+    Rcpp::traits::input_parameter< Nullable<NumericVector> >::type covariate_centers(covariate_centersSEXP);
+    rcpp_result_gen = Rcpp::wrap(initialize_factor_model_cpp(model_system, data, n_quad, init_params, covariate_centers));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -156,7 +157,7 @@ RcppExport SEXP _rcpp_module_boot_factorana_module();
 
 static const R_CallMethodDef CallEntries[] = {
     {"_factorana_gauss_hermite_quadrature", (DL_FUNC) &_factorana_gauss_hermite_quadrature, 1},
-    {"_factorana_initialize_factor_model_cpp", (DL_FUNC) &_factorana_initialize_factor_model_cpp, 4},
+    {"_factorana_initialize_factor_model_cpp", (DL_FUNC) &_factorana_initialize_factor_model_cpp, 5},
     {"_factorana_evaluate_likelihood_cpp", (DL_FUNC) &_factorana_evaluate_likelihood_cpp, 4},
     {"_factorana_evaluate_obs_scores_cpp", (DL_FUNC) &_factorana_evaluate_obs_scores_cpp, 2},
     {"_factorana_evaluate_loglik_only_cpp", (DL_FUNC) &_factorana_evaluate_loglik_only_cpp, 2},

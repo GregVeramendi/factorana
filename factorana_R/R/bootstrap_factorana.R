@@ -171,6 +171,11 @@ bootstrap_samples_of_dir <- function(data, R, cluster, dir, seed, id_var = NULL)
 #' the name of the weight variable of the model (`NA` for a model without one).
 #' Its `model_system$weights` names the temporary column `weight_col`.
 #'
+#' A factor-mean covariate or an SE covariate is centered at its mean over the
+#' units of the sample (a row counts as often as it was drawn), which is the
+#' centering of the fit on the expanded data. The weight variable of the model
+#' does not enter this mean.
+#'
 #' @param model_system A `model_system` (already carrying `previous_stage` for
 #'   this sample if estimating a later stage).
 #' @param data The full data frame used to generate the samples.
@@ -236,6 +241,21 @@ bootstrap_fit_sample <- function(model_system, data, samples, sample_id,
       stop(sprintf("`%s` has %d rows. It needs one row per row of `data` (%d).",
                    nm, n_v, nrow(data)))
     }
+  }
+
+  # The factor-mean and SE covariates are centered at their mean over the units of the
+  # sample, which counts a row as often as it was drawn. That is the centering of the fit on
+  # the expanded data. An earlier stage of the sample hands down the same values.
+  center_names <- .covariate_center_names(model_system)
+  if (!is.null(center_names) && is.null(dots$covariate_centers)) {
+    absent <- setdiff(center_names, colnames(data_b))
+    if (length(absent) > 0L) {
+      stop("bootstrap_fit_sample: covariate(s) ", paste(sQuote(absent), collapse = ", "),
+           " of the factor model are not columns of `data`.")
+    }
+    freq_b <- w[keep]
+    dots$covariate_centers <- vapply(center_names, function(nm)
+      sum(freq_b * data_b[[nm]]) / sum(freq_b), numeric(1))
   }
 
   fit <- do.call(estimate_model_rcpp, c(list(ms_b, data_b, control = control), dots))

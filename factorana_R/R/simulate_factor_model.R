@@ -65,14 +65,58 @@
   s
 }
 
+# Mean shifts of the factors from the covariates of the factor model, for the base rows of
+# the simulated units. `fac` is an n x nfac matrix: column k holds
+# sum_j factor_mean_<k>_<cov_j> * (x_j - c_j) for a factor with a mean equation (every factor,
+# or the input factors of an SE structure) and 0 for the outcome factor of an SE structure.
+# `se` holds sum_m se_cov_<cov_m> * (x_m - c_m), the term of the structural equation. The
+# centering values c are those of the fit (`centers`), as in the likelihood. Returns NULL for
+# a model without such covariates. No random number is drawn here.
+.sim_covariate_shifts <- function(fm, params, data, base_idx, centers) {
+  fac_cov <- fm$factor_covariates
+  se_cov <- fm$se_covariates
+  if (length(fac_cov) == 0L && length(se_cov) == 0L) return(NULL)
+  nfac <- fm$n_factors
+  n <- length(base_idx)
+  is_se <- fm$factor_structure %in% c("SE_linear", "SE_quadratic", "SE_interactions", "SE_full")
+
+  centered <- function(nm) {
+    x <- data[[nm]][base_idx]
+    if (anyNA(x)) {
+      stop("simulate_factor_model: covariate '", nm, "' of the factor model has missing ",
+           "values in the rows drawn. It enters the factor distribution of every unit.")
+    }
+    x - centers[[nm]]
+  }
+
+  fac <- matrix(0.0, n, nfac)
+  if (length(fac_cov) > 0L) {
+    n_with_mean <- if (is_se) nfac - 1L else nfac
+    for (nm in fac_cov) {
+      xc <- centered(nm)
+      for (k in seq_len(n_with_mean)) {
+        fac[, k] <- fac[, k] + .sim_param(params, sprintf("factor_mean_%d_%s", k, nm)) * xc
+      }
+    }
+  }
+  se <- rep(0.0, n)
+  if (is_se && length(se_cov) > 0L) {
+    for (nm in se_cov) se <- se + .sim_param(params, paste0("se_cov_", nm)) * centered(nm)
+  }
+  list(fac = fac, se = se)
+}
+
 # Draw the latent factors for all n units. Returns an n x nfac matrix. Handles
 # independent, correlated (2-factor), mixture-of-normals, and structural-
-# equation (SE_*) factor structures.
-.sim_draw_factors <- function(fm, params, n) {
+# equation (SE_*) factor structures. `shifts` holds the mean shifts from the covariates of
+# the factor model (.sim_covariate_shifts()), or NULL.
+.sim_draw_factors <- function(fm, params, n, shifts = NULL) {
   nfac <- fm$n_factors
   if (nfac == 0) return(matrix(0.0, n, 0))
   structure <- fm$factor_structure
   nmix <- if (is.null(fm$n_mixtures)) 1L else fm$n_mixtures
+  fac_shift <- if (is.null(shifts)) matrix(0.0, n, nfac) else shifts$fac
+  se_shift <- if (is.null(shifts)) 0.0 else shifts$se
 
   # ---- structural-equation structures: draw input factors + residual ----
   if (structure %in% c("SE_linear", "SE_quadratic", "SE_interactions", "SE_full")) {
@@ -80,11 +124,11 @@
     fmat <- matrix(0.0, n, nfac)
     for (k in seq_len(n_input)) {
       sd_k <- sqrt(.sim_param(params, sprintf("factor_var_%d", k)))
-      fmat[, k] <- sd_k * stats::rnorm(n)
+      fmat[, k] <- sd_k * stats::rnorm(n) + fac_shift[, k]
     }
     se_int <- .sim_param(params, "se_intercept")
     res_sd <- sqrt(.sim_param(params, "se_residual_var"))
-    fout <- se_int + res_sd * stats::rnorm(n)
+    fout <- se_int + res_sd * stats::rnorm(n) + se_shift
     for (j in seq_len(n_input)) {
       fout <- fout + .sim_param(params, sprintf("se_linear_%d", j)) * fmat[, j]
     }
@@ -110,7 +154,7 @@
     sd2 <- sqrt(.sim_param(params, "factor_var_2"))
     rho <- .sim_param(params, "factor_corr_1_2")
     z1 <- stats::rnorm(n); z2 <- stats::rnorm(n)
-    fmat <- cbind(sd1 * z1, sd2 * (rho * z1 + sqrt(1 - rho^2) * z2))
+    fmat <- cbind(sd1 * z1, sd2 * (rho * z1 + sqrt(1 - rho^2) * z2)) + fac_shift
     return(fmat)
   }
 
@@ -146,7 +190,7 @@
   fmat <- matrix(0.0, n, nfac)
   for (k in seq_len(nfac)) {
     sd_k <- sqrt(.sim_param(params, sprintf("factor_var_%d", k)))
-    fmat[, k] <- sd_k * stats::rnorm(n)
+    fmat[, k] <- sd_k * stats::rnorm(n) + fac_shift[, k]
   }
   fmat
 }
@@ -310,6 +354,18 @@
 #' factor structures. The simulated outcome column is named after each
 #' component's outcome variable, so the returned data frame can be re-estimated
 #' with the same model system.
+#'
+#' @section Covariates of the factor model:
+#' A factor-mean covariate (`factor_covariates`) shifts the factor mean of a
+#' simulated unit by its coefficient times the value of the covariate in the
+#' base row of the unit, and an SE covariate (`se_covariates`) enters the
+#' structural equation in the same way. A covariate is centered at the value of
+#' the fit (`covariate_centers`), as in the likelihood. A model system, and a
+#' fit of version 1.8.8 or earlier, are centered at the mean of the covariate
+#' over the rows of `data`. The standard layout carries these covariates. To
+#' estimate a model on simulated data with the intercepts of the simulation,
+#' pass the centering values of the simulation to `estimate_model_rcpp()` as
+#' `covariate_centers`.
 #'
 #' @section Ranked (exploded) logit:
 #' A component with a multi-column `outcome` is simulated rank by rank, as the
@@ -597,7 +653,26 @@ simulate_factor_model <- function(object, data, n = NULL, params = NULL,
   class(base) <- "data.frame"
 
   # ---- draw factors and latent type ----
-  fmat <- .sim_draw_factors(fm, params, n)
+  # A covariate of the factor model shifts the factor mean of a unit by its value in the base
+  # row, centered at the value of the fit. A model system, and a fit without stored values
+  # (1.8.8 and earlier), center at the mean over the rows of `data`.
+  shifts <- NULL
+  center_names <- .covariate_center_names(ms)
+  if (!is.null(center_names)) {
+    absent <- setdiff(center_names, names(data))
+    if (length(absent) > 0L) {
+      stop("simulate_factor_model: covariate(s) ", paste(sQuote(absent), collapse = ", "),
+           " of the factor model are not columns of `data`.")
+    }
+    centers <- if (inherits(object, "factorana_result")) object$covariate_centers else NULL
+    if (is.null(centers)) {
+      cov_mat <- matrix(unlist(lapply(center_names, function(nm) as.numeric(data[[nm]]))),
+                        ncol = length(center_names), dimnames = list(NULL, center_names))
+      centers <- .covariate_centers(ms, cov_mat, check_variation = FALSE)
+    }
+    shifts <- .sim_covariate_shifts(fm, params, data, base_idx, centers)
+  }
+  fmat <- .sim_draw_factors(fm, params, n, shifts)
   types <- if (ntyp > 1L) .sim_draw_types(fm, params, fmat, n) else rep(1L, n)
 
   # ---- resolve endogenous-regressor links and order producers before consumers ----
@@ -625,6 +700,8 @@ simulate_factor_model <- function(object, data, n = NULL, params = NULL,
     # be absent from `data` -- they are materialized when their producer is simulated)
     used_cov <- unique(unlist(lapply(ms$components, function(c) c$covariates)))
     for (cov in used_cov) if (cov %in% names(base)) out[[cov]] <- base[[cov]]
+    # and the covariates of the factor model, which a fit on the simulated data needs
+    for (cov in setdiff(.covariate_center_names(ms), names(out))) out[[cov]] <- data[[cov]][base_idx]
     # carry the rank-share block of every ranked logit component, in data order and
     # contiguous, because the likelihood addresses the block by column position
     for (comp in ms$components) {

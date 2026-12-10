@@ -1195,6 +1195,20 @@ print_adaptive_quadrature_summary <- function(factor_ses, factor_vars, threshold
 #'   run (default NULL: the limits of the Newton run, 10000 iterations and 5000
 #'   function evaluations). The quasi-Newton run otherwise stops by the
 #'   convergence tests of \code{nlminb} at their default tolerances.
+#' @param covariate_centers Optional named numeric vector: the value at which a
+#'   factor-mean covariate (\code{factor_covariates}) or an SE covariate
+#'   (\code{se_covariates}) is centered. (default NULL: the value of the earlier
+#'   stage for a model chained on one with \code{previous_stage}, and otherwise
+#'   the mean of the covariate over the rows of \code{data}). A covariate that is
+#'   not named keeps its default.
+#' @param evaluate_only If \code{TRUE}, the function does not optimize. It returns
+#'   a list with the log-likelihood (\code{loglik}), the gradient and the Hessian
+#'   of the free parameters at the starting values (\code{init_params}, or the
+#'   default starting values), the free starting values (\code{par_free}) and the
+#'   number of workers (\code{n_workers}). The values come from the functions the
+#'   optimizer calls, so a parallel call evaluates them across its workers. Use it
+#'   to compare the likelihood of a one-core run with that of a parallel run.
+#'   (default FALSE)
 #'
 #' @details
 #' For maximum efficiency, use \code{optimizer = "nlminb"} or \code{optimizer = "trust"}
@@ -1213,6 +1227,12 @@ print_adaptive_quadrature_summary <- function(factor_ses, factor_vars, threshold
 #' phase. With \code{use_hessian = "never"} the call evaluates no Hessian, and
 #' a run that does not converge returns its convergence code without a restart,
 #' because the restart direction comes from the Hessian.
+#'
+#' A factor-mean covariate or an SE covariate enters the model as its value minus
+#' one centering value, the same for every observation and every parallel worker.
+#' The fit returns these values in \code{covariate_centers}, and
+#' \code{\link{vcov_factorana}}, \code{\link{estimate_factorscores_rcpp}} and
+#' \code{\link{simulate_factor_model}} read them from the fit.
 #'
 #' @return List with parameter estimates, standard errors, log-likelihood, etc.
 #'   \code{hessian_evaluations} is the number of Hessian evaluations of the
@@ -1261,7 +1281,9 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
                                 checkpoint_file = NULL,
                                 use_hessian = c("always", "after_quasi_newton", "never"),
                                 quasi_newton_start = FALSE,
-                                quasi_newton_max_iter = NULL) {
+                                quasi_newton_max_iter = NULL,
+                                covariate_centers = NULL,
+                                evaluate_only = FALSE) {
 
   # WORKAROUND: Deep copy model_system to avoid C++ reuse bug
   # Use serialize/unserialize for true deep copy
@@ -1317,6 +1339,11 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
 
   # Convert data to matrix
   data_mat <- as.matrix(data)
+
+  # Centering values of the factor-mean and SE covariates: one value per covariate for the
+  # whole fit, computed here over all rows. Every C++ model of this fit receives them, so a
+  # parallel worker centers its block of rows at the same values as a one-core fit.
+  covariate_centers <- .covariate_centers(model_system, data_mat, given = covariate_centers)
 
   # Validate observation weights if specified
   if (!is.null(model_system$weights)) {
@@ -1508,7 +1535,8 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
     }
 
     # Export necessary objects to workers
-    parallel::clusterExport(cl, c("model_system", "data_mat", "n_quad", "data_splits", "full_init_params"),
+    parallel::clusterExport(cl, c("model_system", "data_mat", "n_quad", "data_splits", "full_init_params",
+                                  "covariate_centers"),
                            envir = environment())
 
     # Set worker IDs (1 to n_workers) in each worker's global environment
@@ -1522,7 +1550,8 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
       worker_id <- .self_id
       idx <- data_splits[[worker_id]]
       data_subset <- data_mat[idx, , drop = FALSE]
-      .fm_ptr <- initialize_factor_model_cpp(model_system, data_subset, n_quad, full_init_params)
+      .fm_ptr <- initialize_factor_model_cpp(model_system, data_subset, n_quad, full_init_params,
+                                             covariate_centers)
     })
 
     fm_ptrs <- NULL  # Not used; pointers stored on workers
@@ -1570,7 +1599,8 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
     }
   } else {
     # Single worker initialization
-    fm_ptrs <- list(initialize_factor_model_cpp(model_system, data_mat, n_quad, full_init_params))
+    fm_ptrs <- list(initialize_factor_model_cpp(model_system, data_mat, n_quad, full_init_params,
+                                                covariate_centers))
 
     # Set observation weights if specified in model_system
     if (!is.null(model_system$weights)) {
@@ -1982,6 +2012,19 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
     save_checkpoint(params_free)
 
     return(-hess_mat_free)  # Negative for minimization
+  }
+
+  # Evaluation without optimization: the log-likelihood, gradient and Hessian at the starting
+  # values, from the functions the optimizer calls, so across the workers of a parallel run.
+  if (isTRUE(evaluate_only)) {
+    return(list(
+      loglik = -objective_fn(init_params),
+      gradient = -gradient_fn(init_params),
+      hessian = -hessian_fn(init_params),
+      par_free = init_params,
+      n_workers = length(data_splits),
+      covariate_centers = covariate_centers
+    ))
   }
 
   # Run optimization with eigenvector-based restarts
@@ -2504,6 +2547,9 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
     n_quad = n_quad,
     # The integration of this fit: points per factor, whether adaptive, and the threshold
     quadrature = quadrature,
+    # Centering values of the factor-mean and SE covariates (NULL for a model without them).
+    # The standard errors, the factor scores and the simulation of this fit use them.
+    covariate_centers = covariate_centers,
     # Fingerprint of the model-relevant columns, so post-hoc tools
     # (vcov_factorana) can verify they were handed the same data (same rows,
     # same order) the model was fit on.

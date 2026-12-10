@@ -368,8 +368,8 @@ void FactorModel::SetFactorMeanCovariates(const std::vector<std::vector<double>>
     // accumulators when types and factor_mean were combined.
     factor_mean_param_start = nparam;
 
-    // Store the pre-processed (demeaned) covariate data
-    // Demeaning and variance checking is done in R before calling this
+    // Store the centered covariate data. The caller centers the covariates and checks their
+    // variation (rcpp_interface.cpp, centered_covariates()).
     factor_mean_covariate_data = covariate_data;
 
     // Update total parameter count to include factor mean coefficients

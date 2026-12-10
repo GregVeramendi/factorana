@@ -23,9 +23,11 @@
 #'   where X_i is the covariate vector for observation i and gamma is a matrix of coefficients
 #'   (one column per factor). This allows factor means to vary by observed characteristics.
 #'   The covariates must be present in the data passed to \code{estimate_model_rcpp()}.
-#'   **Note:** All covariates are automatically demeaned internally to ensure the overall
-#'   factor mean is zero (required for identification). Including an intercept/constant
-#'   has no effect since it becomes zero after demeaning.
+#'   **Note:** Each covariate is centered at its mean over the rows of the estimation
+#'   data, so that the factor mean is zero on average over those rows (required for
+#'   identification). The centering value is one number per covariate for the whole fit,
+#'   the same on every parallel worker, and the fit returns it in \code{covariate_centers}.
+#'   Including an intercept/constant has no effect since it becomes zero after centering.
 #'   For SE structural-equation structures, covariates only affect input factor means
 #'   (not the outcome factor which is determined by the structural equation).
 #' @param se_covariates Character vector. Names of covariates that directly affect the
@@ -33,7 +35,7 @@
 #'   equation becomes f_k = intercept + sum(alpha_j * f_j) + sum(beta_m * X_m) + epsilon.
 #'   Valid for any SE structural-equation factor structure (SE_linear, SE_quadratic,
 #'   SE_interactions, SE_full).
-#'   All covariates are automatically demeaned internally for identification.
+#'   Each covariate is centered in the same way as a factor-mean covariate.
 #'
 #' @return An object of class "factor_model"
 #' @examples

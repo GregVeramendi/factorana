@@ -288,7 +288,10 @@ define_model_system <- function(components, factor, previous_stage = NULL, weigh
       fixed_std_errors = previous_stage$std_errors[fixed_param_names],
       n_params_fixed = length(fixed_param_names),
       all_param_values = previous_stage$estimates,  # Keep all for initialization
-      allow_different_structure = allow_different_structure
+      allow_different_structure = allow_different_structure,
+      # Centering values of the factor-mean and SE covariates of the earlier stage. Its
+      # fixed parameters were estimated with them, so this stage centers at the same values.
+      covariate_centers = previous_stage$covariate_centers
     )
 
     # Check if factor variance should be fixed

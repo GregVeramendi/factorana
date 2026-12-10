@@ -65,6 +65,11 @@ own earlier stage.
 The saved fit carries \code{bootstrap_sample_id} and \code{bootstrap_model_weights},
 the name of the weight variable of the model (\code{NA} for a model without one).
 Its \code{model_system$weights} names the temporary column \code{weight_col}.
+
+A factor-mean covariate or an SE covariate is centered at its mean over the
+units of the sample (a row counts as often as it was drawn), which is the
+centering of the fit on the expanded data. The weight variable of the model
+does not enter this mean.
 }
 \seealso{
 \code{\link[=generate_bootstrap_samples]{generate_bootstrap_samples()}}, \code{\link[=collect_bootstrap]{collect_bootstrap()}}

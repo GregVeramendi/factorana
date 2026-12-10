@@ -42,6 +42,10 @@
 #' When parallel=TRUE, observations are distributed across cores using
 #' doParallel/foreach, with each worker processing a subset of observations.
 #'
+#' The factor-mean covariates and the SE covariates of the model are centered at
+#' the values of the fit (\code{result$covariate_centers}), so \code{data} can
+#' hold any rows: a subset of the estimation data, one row, or other units.
+#'
 #' @return A data frame with columns:
 #' \itemize{
 #'   \item \code{obs_id} - Observation index (1-based)
@@ -121,6 +125,10 @@ estimate_factorscores_rcpp <- function(result, data, control = NULL,
   data_mat <- as.matrix(data)
   n_obs <- nrow(data_mat)
 
+  # The factor-mean and SE covariates are centered at the values of the fit, whatever rows
+  # `data` holds. A fit without stored values (1.8.8 and earlier) centers at the means of `data`.
+  covariate_centers <- result$covariate_centers
+
   if (verbose) {
     mode_str <- if (parallel) sprintf("parallel (%d cores)", control$num_cores) else "serial"
     message(sprintf("Estimating factor scores for %d observations with %d factor(s) [%s]...",
@@ -130,11 +138,13 @@ estimate_factorscores_rcpp <- function(result, data, control = NULL,
   # Use parallel or serial implementation
   if (parallel && control$num_cores > 1) {
     result_df <- estimate_factorscores_parallel(
-      model_system, data_mat, estimates, n_factors, control, verbose, include_prior
+      model_system, data_mat, estimates, n_factors, control, verbose, include_prior,
+      covariate_centers
     )
   } else {
     result_df <- estimate_factorscores_serial(
-      model_system, data_mat, estimates, n_factors, control, verbose, include_prior
+      model_system, data_mat, estimates, n_factors, control, verbose, include_prior,
+      covariate_centers
     )
   }
 
@@ -156,12 +166,14 @@ estimate_factorscores_rcpp <- function(result, data, control = NULL,
 #' @noRd
 estimate_factorscores_serial <- function(model_system, data_mat, estimates,
                                           n_factors, control, verbose,
-                                          include_prior = FALSE) {
+                                          include_prior = FALSE,
+                                          covariate_centers = NULL) {
   n_obs <- nrow(data_mat)
   n_quad <- control$n_quad_points
 
   # Initialize the C++ FactorModel
-  fm_ptr <- initialize_factor_model_cpp(model_system, data_mat, n_quad)
+  fm_ptr <- initialize_factor_model_cpp(model_system, data_mat, n_quad,
+                                        covariate_centers = covariate_centers)
 
   # Get parameter info
   param_info <- get_parameter_info_cpp(fm_ptr)
@@ -215,7 +227,8 @@ estimate_factorscores_serial <- function(model_system, data_mat, estimates,
 #' @noRd
 estimate_factorscores_parallel <- function(model_system, data_mat, estimates,
                                             n_factors, control, verbose,
-                                            include_prior = FALSE) {
+                                            include_prior = FALSE,
+                                            covariate_centers = NULL) {
   n_obs <- nrow(data_mat)
   n_cores <- control$num_cores
 
@@ -261,14 +274,15 @@ estimate_factorscores_parallel <- function(model_system, data_mat, estimates,
   worker_results <- foreach::foreach(
     obs_idx = obs_splits,
     .packages = c("factorana"),
-    .export = c("estimate_single_factorscore", "include_prior")
+    .export = c("estimate_single_factorscore", "include_prior", "covariate_centers")
   ) %dopar% {
     # Deserialize model_system in worker
     ms_local <- unserialize(model_system_raw)
 
     # Initialize C++ model for this worker's data
     # We still need all data because observations reference column indices
-    fm_ptr <- initialize_factor_model_cpp(ms_local, data_mat, n_quad)
+    fm_ptr <- initialize_factor_model_cpp(ms_local, data_mat, n_quad,
+                                          covariate_centers = covariate_centers)
 
     # Process assigned observations
     n_local <- length(obs_idx)

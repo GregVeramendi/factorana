@@ -132,6 +132,20 @@ factor structures. The simulated outcome column is named after each
 component's outcome variable, so the returned data frame can be re-estimated
 with the same model system.
 }
+\section{Covariates of the factor model}{
+
+A factor-mean covariate (\code{factor_covariates}) shifts the factor mean of a
+simulated unit by its coefficient times the value of the covariate in the
+base row of the unit, and an SE covariate (\code{se_covariates}) enters the
+structural equation in the same way. A covariate is centered at the value of
+the fit (\code{covariate_centers}), as in the likelihood. A model system, and a
+fit of version 1.8.8 or earlier, are centered at the mean of the covariate
+over the rows of \code{data}. The standard layout carries these covariates. To
+estimate a model on simulated data with the intercepts of the simulation,
+pass the centering values of the simulation to \code{estimate_model_rcpp()} as
+\code{covariate_centers}.
+}
+
 \section{Ranked (exploded) logit}{
 
 A component with a multi-column \code{outcome} is simulated rank by rank, as the

@@ -20,7 +20,9 @@ estimate_model_rcpp(
   checkpoint_file = NULL,
   use_hessian = c("always", "after_quasi_newton", "never"),
   quasi_newton_start = FALSE,
-  quasi_newton_max_iter = NULL
+  quasi_newton_max_iter = NULL,
+  covariate_centers = NULL,
+  evaluate_only = FALSE
 )
 }
 \arguments{
@@ -99,6 +101,22 @@ as many gradient evaluations, and they require \code{optimizer = "nlminb"}.}
 run (default NULL: the limits of the Newton run, 10000 iterations and 5000
 function evaluations). The quasi-Newton run otherwise stops by the
 convergence tests of \code{nlminb} at their default tolerances.}
+
+\item{covariate_centers}{Optional named numeric vector: the value at which a
+factor-mean covariate (\code{factor_covariates}) or an SE covariate
+(\code{se_covariates}) is centered. (default NULL: the value of the earlier
+stage for a model chained on one with \code{previous_stage}, and otherwise
+the mean of the covariate over the rows of \code{data}). A covariate that is
+not named keeps its default.}
+
+\item{evaluate_only}{If \code{TRUE}, the function does not optimize. It returns
+a list with the log-likelihood (\code{loglik}), the gradient and the Hessian
+of the free parameters at the starting values (\code{init_params}, or the
+default starting values), the free starting values (\code{par_free}) and the
+number of workers (\code{n_workers}). The values come from the functions the
+optimizer calls, so a parallel call evaluates them across its workers. Use it
+to compare the likelihood of a one-core run with that of a parallel run.
+(default FALSE)}
 }
 \value{
 List with parameter estimates, standard errors, log-likelihood, etc.
@@ -134,6 +152,12 @@ Hessian, and the log reports the time of the first evaluation in the second
 phase. With \code{use_hessian = "never"} the call evaluates no Hessian, and
 a run that does not converge returns its convergence code without a restart,
 because the restart direction comes from the Hessian.
+
+A factor-mean covariate or an SE covariate enters the model as its value minus
+one centering value, the same for every observation and every parallel worker.
+The fit returns these values in \code{covariate_centers}, and
+\code{\link{vcov_factorana}}, \code{\link{estimate_factorscores_rcpp}} and
+\code{\link{simulate_factor_model}} read them from the fit.
 }
 \examples{
 \donttest{

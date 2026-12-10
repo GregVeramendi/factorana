@@ -167,7 +167,7 @@ public:
 
     // Set up factor mean covariates: f_i ~ N(X_i * gamma, Sigma)
     // covariate_data: pre-processed (demeaned) covariate matrix [nobs x n_covariates]
-    // The demeaning and variance checking should be done in R before calling this.
+    // The caller centers the covariates and checks their variation (centered_covariates()).
     void SetFactorMeanCovariates(const std::vector<std::vector<double>>& covariate_data);
 
     // Set up SE covariates: f_k = intercept + Σ α_j * f_j + Σ β_m * X_m + ε

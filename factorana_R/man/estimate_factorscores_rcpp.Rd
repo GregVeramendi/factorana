@@ -74,6 +74,10 @@ contribution (-1/sigma^2) which produces smaller SEs.
 
 When parallel=TRUE, observations are distributed across cores using
 doParallel/foreach, with each worker processing a subset of observations.
+
+The factor-mean covariates and the SE covariates of the model are centered at
+the values of the fit (\code{result$covariate_centers}), so \code{data} can
+hold any rows: a subset of the estimation data, one row, or other units.
 }
 \examples{
 \donttest{

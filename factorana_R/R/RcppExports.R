@@ -16,10 +16,15 @@ gauss_hermite_quadrature <- function(n) {
 #' @param data Data frame or matrix with all variables
 #' @param n_quad Number of quadrature points
 #' @param init_params Optional initial parameter vector (used to set fixed parameter values)
+#' @param covariate_centers Optional named numeric vector: the value at which each
+#'   factor-mean covariate and each SE covariate is centered. Without it a covariate is
+#'   centered at its mean over the rows of `data`. A caller that passes a part of the
+#'   sample (a block of rows for a parallel worker, a subset for factor scores) must pass
+#'   the centering values of the whole sample.
 #' @return External pointer to FactorModel object
 #' @export
-initialize_factor_model_cpp <- function(model_system, data, n_quad = 8L, init_params = NULL) {
-    .Call(`_factorana_initialize_factor_model_cpp`, model_system, data, n_quad, init_params)
+initialize_factor_model_cpp <- function(model_system, data, n_quad = 8L, init_params = NULL, covariate_centers = NULL) {
+    .Call(`_factorana_initialize_factor_model_cpp`, model_system, data, n_quad, init_params, covariate_centers)
 }
 
 #' Evaluate log-likelihood for given parameters

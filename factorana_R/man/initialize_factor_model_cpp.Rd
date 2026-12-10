@@ -8,7 +8,8 @@ initialize_factor_model_cpp(
   model_system,
   data,
   n_quad = 8L,
-  init_params = NULL
+  init_params = NULL,
+  covariate_centers = NULL
 )
 }
 \arguments{
@@ -19,6 +20,12 @@ initialize_factor_model_cpp(
 \item{n_quad}{Number of quadrature points}
 
 \item{init_params}{Optional initial parameter vector (used to set fixed parameter values)}
+
+\item{covariate_centers}{Optional named numeric vector: the value at which each
+factor-mean covariate and each SE covariate is centered. Without it a covariate is
+centered at its mean over the rows of \code{data}. A caller that passes a part of the
+sample (a block of rows for a parallel worker, a subset for factor scores) must pass
+the centering values of the whole sample.}
 }
 \value{
 External pointer to FactorModel object

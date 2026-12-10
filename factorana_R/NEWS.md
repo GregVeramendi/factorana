@@ -1,3 +1,73 @@
+# factorana 1.8.9
+
+## Bug fixes
+
+* **A parallel fit with factor-mean covariates or SE covariates is the one-core
+  fit.** With `num_cores > 1` each worker builds its model from its own block
+  of rows, and the C++ initializer centered a covariate of the factor model
+  (`factor_covariates`, `se_covariates`) at its mean over the rows it received.
+  The factor mean was therefore centered within each block, and the parallel
+  likelihood was another function than the one-core likelihood. The centering
+  values are now computed once over all rows in `estimate_model_rcpp()` and
+  passed to every worker. In a check with 2,000 rows, one factor-mean covariate
+  and four workers, the four-core estimates now equal the one-core estimates to
+  2e-16 in either row order. Before the fix, rows in random order gave a
+  log-likelihood 0.64 lower at the same parameters and estimates within 0.02
+  standard errors of the one-core fit. Rows sorted by the covariate gave a
+  log-likelihood 433 lower, a factor variance of 0.910 against 0.610 (11.3
+  standard errors) and a coefficient of 0.717 against 0.633 (4.1 standard
+  errors), with convergence code 0 in both fits. A covariate that is constant
+  within a block of rows (a 0/1 variable in sorted data) stopped the parallel
+  fit with a near-zero variance error, and it is now estimated. A model
+  without such covariates is unchanged, and so is every one-core fit.
+* **`simulate_factor_model()` uses the covariates of the factor model.** The
+  simulator drew every factor with mean zero, so a model with
+  `factor_covariates` or `se_covariates` was simulated without them. The factor
+  mean of a unit is now shifted by the covariates of its base row, as in the
+  likelihood, and the standard layout carries these covariates. In a check with
+  200,000 simulated units, the regression of the simulated factor on the two
+  covariates gives 0.600 and -0.496 for true coefficients of 0.6 and -0.5 (it
+  gave 0.000 and 0.004). The shift draws no random number, so the draws of a
+  model without such covariates are unchanged.
+
+## Changes
+
+* **The centering values belong to the fit.** A fit returns them in
+  `covariate_centers` (`NULL` for a model without such covariates).
+  `vcov_factorana()`, `estimate_factorscores_rcpp()` and
+  `simulate_factor_model()` read them from the fit, so factor scores for a
+  subset of the rows, or for one row, are the scores those rows get in the
+  whole sample. A stage chained with `previous_stage` centers at the values of
+  the earlier stage, whose fixed parameters were estimated with them.
+  `estimate_model_rcpp(covariate_centers = )` sets the values, and
+  `initialize_factor_model_cpp()` has the same argument for code that builds a
+  model on a part of the sample.
+* **A bootstrap sample is centered at the mean over its units.**
+  `bootstrap_fit_sample()` centers a covariate at its mean over the units of
+  the sample, counting a row as often as it was drawn, which is the centering
+  of the fit on the expanded data (largest difference in the estimates 5.7e-13
+  in a check with 400 rows). The mean over the distinct rows of the sample
+  moved the intercepts by up to 0.0007 (0.01 standard errors) in that check.
+* **A missing value in a factor-mean or SE covariate stops with an error.** The
+  covariate enters the factor distribution of every observation, and a missing
+  value made the likelihood missing.
+* **`estimate_model_rcpp(evaluate_only = TRUE)` evaluates without optimizing.**
+  The call returns the log-likelihood, the gradient and the Hessian at the
+  starting values, from the functions the optimizer calls, so a parallel call
+  evaluates them across its workers.
+
+## Tests
+
+* **One core against several.** `test-parallel-likelihood.R` evaluates the
+  log-likelihood, the gradient and the Hessian at one parameter vector with
+  one, two and three cores, on rows sorted by a covariate, for eight model
+  systems: mixed component types with weights, two correlated factors,
+  factor-mean covariates, a structural equation with covariates, latent types,
+  a mixture of two normals, adaptive quadrature and components fixed by an
+  earlier stage. Every element of the gradient and of the upper triangle of the
+  Hessian is compared. With workers that center on their own rows, the two
+  cases with covariates of the factor model fail and the other six pass.
+
 # factorana 1.8.8
 
 ## Bug fixes

@@ -138,7 +138,8 @@ vcov_factorana <- function(object, data,
 
   data_mat <- as.matrix(data)
   fm_ptr <- initialize_factor_model_cpp(object$model_system, data_mat,
-                                        as.integer(n_quad), estimates)
+                                        as.integer(n_quad), estimates,
+                                        object$covariate_centers)
   pf <- extract_free_params_cpp(fm_ptr, estimates)
   if (length(pf) != n_free) {
     stop("Free-parameter count from the rebuilt model (", length(pf),
