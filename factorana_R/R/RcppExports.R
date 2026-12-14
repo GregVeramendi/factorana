@@ -15,9 +15,12 @@ gauss_hermite_quadrature <- function(n) {
 #' @param model_system R model_system object
 #' @param data Data frame or matrix with all variables
 #' @param n_quad Number of quadrature points
-#' @param init_params Optional initial parameter vector (used to set fixed parameter values).
-#'   The vector is not changed: a parameter fixed by `fix_factor_param()` takes its fixed
-#'   value in the model, whatever the value in `init_params`.
+#' @param init_params Optional initial parameter vector. The model takes the value of a
+#'   fixed parameter from it, with three exceptions that hold the value of their definition
+#'   whatever the vector holds: a coefficient fixed by `fix_coefficient()`, a type intercept
+#'   fixed by `fix_type_intercepts()` (0) and a parameter fixed by `fix_factor_param()`.
+#'   The values of `previous_stage` and of a fixed factor variance are read from the vector:
+#'   `estimate_model_rcpp()` sets them before it builds the model. The vector is not changed.
 #' @param covariate_centers Optional named numeric vector: the value at which each
 #'   factor-mean covariate and each SE covariate is centered. Without it a covariate is
 #'   centered at its mean over the rows of `data`. A caller that passes a part of the

@@ -562,6 +562,13 @@ setup_parameter_constraints <- function(model_system, init_params, param_metadat
 
   param_fixed <- rep(FALSE, n_params)
 
+  # The value each fixed parameter is defined to hold: the value of fix_coefficient() or
+  # fix_factor_param(), 0 for a type intercept fixed by fix_type_intercepts(), the estimate of
+  # previous_stage, 1 for a factor variance that no loading identifies. NA for a free
+  # parameter, and for a parameter tied by an equality constraint (it follows its primary).
+  # Kept apart from the bounds, which a later rule may overwrite (the lower bound of a sigma).
+  defined_value <- rep(NA_real_, n_params)
+
   # Handle previous_stage: mark previous-stage parameters as fixed (by name, not position)
   if (!is.null(model_system$previous_stage_info)) {
     fixed_param_names <- model_system$previous_stage_info$fixed_param_names
@@ -585,6 +592,7 @@ setup_parameter_constraints <- function(model_system, init_params, param_metadat
         param_fixed[fixed_indices] <- TRUE
         lower_bounds[fixed_indices] <- fixed_values
         upper_bounds[fixed_indices] <- fixed_values
+        defined_value[fixed_indices] <- unname(fixed_values)
 
         if (verbose) {
           message(sprintf("Fixed %d parameters from previous_stage", length(fixed_indices)))
@@ -642,11 +650,17 @@ setup_parameter_constraints <- function(model_system, init_params, param_metadat
                             i, param_name, factor_idx, factor_variance_identified[factor_idx]))
           }
           if (!factor_variance_identified[factor_idx]) {
-            param_fixed[i] <- TRUE
-            lower_bounds[i] <- init_params[i]
-            upper_bounds[i] <- init_params[i]
+            # A variance that no loading identifies is the normalization of its factor: it is
+            # fixed at 1 (fix_factor_param() sets another value, below). A variance held fixed
+            # through previous_stage keeps the value of that stage.
+            if (!param_fixed[i]) {
+              param_fixed[i] <- TRUE
+              lower_bounds[i] <- 1.0
+              upper_bounds[i] <- 1.0
+              defined_value[i] <- 1.0
+            }
             if (verbose) {
-              message(sprintf("    -> FIXED at %.6f", init_params[i]))
+              message(sprintf("    -> FIXED at %.6f", defined_value[i]))
             }
           } else {
             # Set lower bound for free factor variances to prevent numerical issues
@@ -735,6 +749,7 @@ setup_parameter_constraints <- function(model_system, init_params, param_metadat
             param_fixed[i] <- TRUE
             lower_bounds[i] <- 0.0
             upper_bounds[i] <- 0.0
+            defined_value[i] <- 0.0
             if (verbose) {
               message(sprintf(
                 "  Fixed type loading on outcome factor for SE model: param %d (%s) at 0",
@@ -752,6 +767,7 @@ setup_parameter_constraints <- function(model_system, init_params, param_metadat
         param_fixed[i] <- TRUE
         lower_bounds[i] <- 0.0
         upper_bounds[i] <- 0.0
+        defined_value[i] <- 0.0
         if (verbose) {
           message(sprintf("  Fixed oprobit intercept: param %d (%s) at 0",
                           i, param_metadata$names[i]))
@@ -779,6 +795,7 @@ setup_parameter_constraints <- function(model_system, init_params, param_metadat
             param_fixed[i] <- TRUE
             lower_bounds[i] <- 0.0
             upper_bounds[i] <- 0.0
+            defined_value[i] <- 0.0
             if (verbose) {
               message(sprintf("  Fixed type intercept: param %d (%s) at 0",
                               i, param_name))
@@ -824,6 +841,7 @@ setup_parameter_constraints <- function(model_system, init_params, param_metadat
           param_fixed[i] <- TRUE
           lower_bounds[i] <- fixed_value
           upper_bounds[i] <- fixed_value
+          defined_value[i] <- fixed_value
           if (verbose) {
             message(sprintf("  Fixed coefficient: param %d (%s) at %.6f",
                             i, param_name, fixed_value))
@@ -943,6 +961,7 @@ setup_parameter_constraints <- function(model_system, init_params, param_metadat
     param_fixed[fp_idx] <- TRUE
     lower_bounds[fp_idx] <- fp_val
     upper_bounds[fp_idx] <- fp_val
+    defined_value[fp_idx] <- fp_val
     if (verbose) {
       message(sprintf("Fixed %d factor-distribution parameter(s) via fix_factor_param(): %s",
                       length(fp_idx),
@@ -958,6 +977,7 @@ setup_parameter_constraints <- function(model_system, init_params, param_metadat
     lower_bounds = lower_bounds,
     upper_bounds = upper_bounds,
     param_fixed = param_fixed,
+    fixed_values = defined_value,
     free_idx = free_idx,
     n_free = n_free,
     lower_bounds_free = lower_bounds[free_idx],
@@ -1137,7 +1157,14 @@ print_adaptive_quadrature_summary <- function(factor_ses, factor_vars, threshold
 #'
 #' @param model_system A model_system object from define_model_system()
 #' @param data Data frame containing all variables
-#' @param init_params Initial parameter values (optional)
+#' @param init_params Initial parameter values (optional). A fixed parameter holds the value
+#'   of its definition, whatever \code{init_params} holds at its position: the value of
+#'   \code{fix_coefficient()} or \code{fix_factor_param()}, 0 for a type intercept fixed by
+#'   \code{fix_type_intercepts()}, the estimate of \code{previous_stage}, and 1 for a factor
+#'   variance that no loading identifies. A later stage can therefore start from the
+#'   estimates of that stage on another sample (the full sample, for a bootstrap sample)
+#'   and keeps the earlier stage of its own \code{previous_stage}. \code{init_params} is
+#'   not changed.
 #' @param control Estimation control object from define_estimation_control()
 #' @param optimizer Optimizer to use (default "nlminb"):
 #'   \itemize{
@@ -1504,16 +1531,29 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
     full_init_params <- .canonical_init
   }
 
-  # A parameter fixed by fix_factor_param() takes its fixed value, whatever its starting
-  # value. The value is set here, on R's copy of the vector, so that the caller's vector is
-  # not changed, and the workers of a parallel run and the reported estimate hold the value
-  # the likelihood uses. A name that is not a parameter of the model stops in
-  # setup_parameter_constraints().
-  .fixed_factor_params <- model_system$factor$fixed_params
-  if (length(.fixed_factor_params) > 0L && !is.null(.canonical_names)) {
-    .fixed_pos <- match(names(.fixed_factor_params), .canonical_names)
-    .fixed_ok <- !is.na(.fixed_pos)
-    full_init_params[.fixed_pos[.fixed_ok]] <- unname(.fixed_factor_params)[.fixed_ok]
+  # Constraints of the model: which parameters are fixed, and at which value.
+  # Use full_init_params (not init_params) because param_metadata covers ALL parameters
+  param_metadata <- build_parameter_metadata(model_system)
+  param_names <- param_metadata$names  # For checkpointing
+  param_constraints <- setup_parameter_constraints(model_system, full_init_params, param_metadata, factor_variance_fixed, verbose)
+
+  # A fixed parameter holds the value of its definition, whatever init_params holds at its
+  # position: the value of fix_coefficient() or fix_factor_param(), 0 for a type intercept
+  # fixed by fix_type_intercepts(), the estimate of previous_stage, 1 for a factor variance
+  # that no loading identifies. The C++ model takes the value of a fixed parameter from the
+  # vector it is built with, so the values are set here, before any model is built, and on
+  # R's copy of the vector: the caller's vector is not changed, and the workers of a parallel
+  # run and the reported estimates hold the values the likelihood uses.
+  .fixed_pos <- which(!is.na(param_constraints$fixed_values))
+  if (length(.fixed_pos) > 0L) {
+    .fixed_val <- param_constraints$fixed_values[.fixed_pos]
+    .replaced <- .fixed_pos[abs(unname(full_init_params[.fixed_pos]) - .fixed_val) > 1e-12]
+    if (verbose && length(.replaced) > 0L) {
+      message(sprintf("%d fixed parameter(s) take the value of their definition in place of their starting value: %s%s",
+                      length(.replaced), paste(head(param_names[.replaced], 10L), collapse = ", "),
+                      if (length(.replaced) > 10L) ", ..." else ""))
+    }
+    full_init_params[.fixed_pos] <- .fixed_val
   }
 
   # Initialize factor models on each worker
@@ -1677,10 +1717,6 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
                  length(init_params), n_params_free))
   }
 
-  # Build parameter metadata (names, types, etc.)
-  param_metadata <- build_parameter_metadata(model_system)
-  param_names <- param_metadata$names  # For checkpointing
-
   # Validate parameter counts match between R metadata and C++
   if (param_metadata$n_params != n_params_total) {
     warning(sprintf(
@@ -1697,10 +1733,6 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
       message(sprintf("  length(full_init_params) = %d", length(full_init_params)))
     }
   }
-
-  # Setup constraints and identify fixed/free parameters
-  # Use full_init_params (not init_params) because param_metadata covers ALL parameters
-  param_constraints <- setup_parameter_constraints(model_system, full_init_params, param_metadata, factor_variance_fixed, verbose)
 
   if (verbose) {
     message(sprintf("Total parameters: %d", n_params_total))
@@ -2030,6 +2062,7 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
   # Evaluation without optimization: the log-likelihood, gradient and Hessian at the starting
   # values, from the functions the optimizer calls, so across the workers of a parallel run.
   if (isTRUE(evaluate_only)) {
+    optimization_start_time <- Sys.time()  # the iteration log of gradient_fn() reads it
     eval_gradient <- -gradient_fn(init_params)
     eval_hessian <- -hessian_fn(init_params)
     eval_par <- init_params

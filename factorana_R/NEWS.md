@@ -1,3 +1,77 @@
+# factorana 1.8.11
+
+## Bug fixes
+
+* **A fixed parameter holds the value of its definition, whatever the starting
+  values hold.** The C++ model takes the value of a fixed parameter from the
+  vector it is built with, and `estimate_model_rcpp()` built it from
+  `init_params`. A start vector with another value at a fixed position
+  therefore replaced the fixed value, and the fit converged with code 0 and
+  reported the start value. Four kinds of fixed parameter were affected: a
+  coefficient fixed by `fix_coefficient()`, a type intercept fixed by
+  `fix_type_intercepts()`, a parameter held fixed through `previous_stage`, and
+  a factor variance that no loading identifies. In a check with a coefficient
+  fixed at 1.5 and a start value of 0.9, the fit held 0.9. The values are now
+  taken from the model definition before any C++ model is built: the value of
+  `fix_coefficient()` or `fix_factor_param()`, 0 for a fixed type intercept, the
+  estimate of `previous_stage`, and 1 for a factor variance that no loading
+  identifies. A parameter tied by an equality constraint follows its primary,
+  as before. A fit started without `init_params`, or from the estimates of an
+  earlier fit of the same model, is unchanged.
+* **A later stage of a bootstrap sample keeps the earlier stage of its own
+  sample.** A later stage of a sample is chained on the sample's own earlier
+  fit (`previous_stage = fit1_b`). Started from the full-sample estimates of
+  that stage (`init_params = full_fit2$estimates`), it held the full-sample
+  values of the earlier stage. In a check with two stages, 600 rows and 40
+  samples, 40 of 40 second-stage fits held the full-sample first-stage values.
+  Across those fits the standard deviation of each first-stage parameter was 0
+  (0.034 to 0.078 across the first-stage fits of the samples), and the
+  bootstrap standard error of the second-stage loading was 0.028 against 0.036
+  for fits started from the package's own values. The two starts now give the
+  same fit in 40 of 40 samples (largest difference in the log-likelihood
+  5e-12). **Sample fits of a later stage that were made with 1.8.10 or earlier
+  from such a start need to be estimated again.** Such a fit can be recognized:
+  its estimates at the parameters of the earlier stage equal the full-sample
+  values, not those of the sample's own earlier fit. A later stage started
+  without `init_params` was right.
+* **A loading fixed at a nonzero value other than 1 leaves the factor variance
+  free, in R as in the C++ model.** `initialize_parameters()` treated the
+  variance as identified only by a loading fixed at 1, and the C++ model by any
+  loading fixed at a nonzero value. With a loading fixed at 0.5 and no
+  `init_params`, R held 8 free parameters and the C++ model 9, and the fit
+  returned its estimates one position off with convergence code 0 and two R
+  warnings. Both now use the rule of the C++ model. The fit with a loading at
+  0.5 is the fit with the loading at 1 in other units: the same
+  log-likelihood, four times the factor variance and half the free loadings.
+  Models whose fixed loadings are 0 or 1 are unchanged.
+* `estimate_model_rcpp(evaluate_only = TRUE, verbose = TRUE)` stopped with an
+  object-not-found error. It now runs.
+
+## Changes
+
+* **A factor variance that no loading identifies is fixed at 1.** A start value
+  used to set it. `fix_factor_param(fm, c(factor_var_1 = v))` sets another
+  normalization.
+* `initialize_factor_model_cpp()` holds a coefficient fixed by
+  `fix_coefficient()` and a type intercept fixed by `fix_type_intercepts()` at
+  the value of their definition, whatever its `init_params` holds, as it
+  already did for `fix_factor_param()`. It reads the values of `previous_stage`
+  and of a fixed factor variance from the vector, which
+  `estimate_model_rcpp()` sets first.
+* With `verbose = TRUE`, `estimate_model_rcpp()` names the fixed parameters
+  whose starting value was replaced. `init_params` itself is not changed.
+
+## Tests
+
+* `test-fixed-parameters-start-values.R` gives each kind of fixed parameter a
+  start value other than its fixed value and requires the log-likelihood, the
+  gradient and the reported estimates of the fit started at the fixed values.
+  It covers `fix_coefficient()` and `fix_type_intercepts()` (also per
+  alternative of a multinomial logit), `fix_factor_param()`, the fixed factor
+  variance, an equality constraint, every parameter of a `previous_stage`, an
+  estimation with one core and with two, a two-stage bootstrap sample, and a
+  loading fixed at 0.5.
+
 # factorana 1.8.10
 
 ## Bug fixes

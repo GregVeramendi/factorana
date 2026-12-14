@@ -30,7 +30,14 @@ estimate_model_rcpp(
 
 \item{data}{Data frame containing all variables}
 
-\item{init_params}{Initial parameter values (optional)}
+\item{init_params}{Initial parameter values (optional). A fixed parameter holds the value
+of its definition, whatever \code{init_params} holds at its position: the value of
+\code{fix_coefficient()} or \code{fix_factor_param()}, 0 for a type intercept fixed by
+\code{fix_type_intercepts()}, the estimate of \code{previous_stage}, and 1 for a factor
+variance that no loading identifies. A later stage can therefore start from the
+estimates of that stage on another sample (the full sample, for a bootstrap sample)
+and keeps the earlier stage of its own \code{previous_stage}. \code{init_params} is
+not changed.}
 
 \item{control}{Estimation control object from define_estimation_control()}
 

@@ -258,9 +258,12 @@ initialize_parameters <- function(model_system, data, factor_scores = NULL, verb
     for (comp in model_system$components) {
       if (!is.null(comp$loading_normalization)) {
         for (k in seq_len(n_factors)) {
-          # Check if this loading is fixed to 1.0 (identification via unit loading)
+          # A loading fixed at a nonzero value sets the scale of the factor, so its variance is
+          # estimated. The C++ model (initialize_factor_model_cpp()) and
+          # setup_parameter_constraints() use the same rule: the three must agree, or the free
+          # parameters of R and of the C++ model differ.
           if (!is.na(comp$loading_normalization[k]) &&
-              abs(comp$loading_normalization[k] - 1.0) < 1e-6) {
+              abs(comp$loading_normalization[k]) > 1e-6) {
             factor_variance_fixed[k] <- TRUE
           }
         }
@@ -1189,7 +1192,7 @@ initialize_parameters <- function(model_system, data, factor_scores = NULL, verb
       if (!is.null(comp$loading_normalization)) {
         for (k in seq_len(n_factors)) {
           if (!is.na(comp$loading_normalization[k]) &&
-              abs(comp$loading_normalization[k] - 1.0) < 1e-6) {
+              abs(comp$loading_normalization[k]) > 1e-6) {
             factor_variance_fixed_status[k] <- TRUE
           }
         }

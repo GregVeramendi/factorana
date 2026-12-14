@@ -19,9 +19,12 @@ initialize_factor_model_cpp(
 
 \item{n_quad}{Number of quadrature points}
 
-\item{init_params}{Optional initial parameter vector (used to set fixed parameter values).
-The vector is not changed: a parameter fixed by \code{fix_factor_param()} takes its fixed
-value in the model, whatever the value in \code{init_params}.}
+\item{init_params}{Optional initial parameter vector. The model takes the value of a
+fixed parameter from it, with three exceptions that hold the value of their definition
+whatever the vector holds: a coefficient fixed by \code{fix_coefficient()}, a type intercept
+fixed by \code{fix_type_intercepts()} (0) and a parameter fixed by \code{fix_factor_param()}.
+The values of \code{previous_stage} and of a fixed factor variance are read from the vector:
+\code{estimate_model_rcpp()} sets them before it builds the model. The vector is not changed.}
 
 \item{covariate_centers}{Optional named numeric vector: the value at which each
 factor-mean covariate and each SE covariate is centered. Without it a covariate is

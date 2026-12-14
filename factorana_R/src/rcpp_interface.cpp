@@ -55,6 +55,20 @@ List gauss_hermite_quadrature(int n) {
 // initialize_factor_model_cpp() makes of the caller's vector. The same layout is also used by the un-fix
 // loop at the top of initialize_factor_model_cpp and by the
 // equality_constraints map; keep all three in sync if the layout changes.
+// Write the values of fix_coefficient() and fix_type_intercepts() into init_params, which is
+// the copy made at the top of initialize_factor_model_cpp(), never the caller's vector. The
+// model takes the value of a fixed parameter from this vector, so a fixed coefficient holds
+// the value of its definition whatever the caller's vector holds at its position.
+static inline void apply_defined_fixed_values(
+        const std::vector<std::pair<int, double>>& defined_fixed_values,
+        Rcpp::Nullable<Rcpp::NumericVector> init_params) {
+    if (init_params.isNull()) return;
+    Rcpp::NumericVector ip(init_params);
+    for (const auto& fv : defined_fixed_values) {
+        if (fv.first >= 0 && fv.first < ip.size()) ip[fv.first] = fv.second;
+    }
+}
+
 static inline void apply_fix_factor_param(
     Rcpp::List factor_model,
     FactorStructure fac_struct, int n_fac, int n_types, int n_mixtures,
@@ -294,9 +308,12 @@ static std::vector<std::vector<double>> centered_covariates(
 //' @param model_system R model_system object
 //' @param data Data frame or matrix with all variables
 //' @param n_quad Number of quadrature points
-//' @param init_params Optional initial parameter vector (used to set fixed parameter values).
-//'   The vector is not changed: a parameter fixed by `fix_factor_param()` takes its fixed
-//'   value in the model, whatever the value in `init_params`.
+//' @param init_params Optional initial parameter vector. The model takes the value of a
+//'   fixed parameter from it, with three exceptions that hold the value of their definition
+//'   whatever the vector holds: a coefficient fixed by `fix_coefficient()`, a type intercept
+//'   fixed by `fix_type_intercepts()` (0) and a parameter fixed by `fix_factor_param()`.
+//'   The values of `previous_stage` and of a fixed factor variance are read from the vector:
+//'   `estimate_model_rcpp()` sets them before it builds the model. The vector is not changed.
 //' @param covariate_centers Optional named numeric vector: the value at which each
 //'   factor-mean covariate and each SE covariate is centered. Without it a covariate is
 //'   centered at its mean over the rows of `data`. A caller that passes a part of the
@@ -722,6 +739,10 @@ SEXP initialize_factor_model_cpp(List model_system, SEXP data, int n_quad = 8,
     // Build parameter constraints based on fixed_coefficients from each component
     int total_params = fm->GetNParam();
     std::vector<bool> param_fixed_vec(total_params, false);
+    // The values that coefficients fixed by fix_coefficient() and type intercepts fixed by
+    // fix_type_intercepts() are defined to hold (position, value). They replace whatever
+    // init_params holds at those positions before the constraints are set.
+    std::vector<std::pair<int, double>> defined_fixed_values;
 
     // Track parameter position as we go through components
     // Start after factor variance parameters (and correlation/SE/type params)
@@ -1138,9 +1159,12 @@ SEXP initialize_factor_model_cpp(List model_system, SEXP data, int n_quad = 8,
                             param_idx = param_offset + cov_pos;
                         }
 
-                        // Mark as fixed
+                        // Mark as fixed, at the value of fix_coefficient()
                         if (param_idx < total_params) {
                             param_fixed_vec[param_idx] = true;
+                            if (fc.containsElementNamed("value") && !Rf_isNull(fc["value"])) {
+                                defined_fixed_values.emplace_back(param_idx, as<double>(fc["value"]));
+                            }
                         }
                     }
                 }
@@ -1167,9 +1191,10 @@ SEXP initialize_factor_model_cpp(List model_system, SEXP data, int n_quad = 8,
                     }
                     int param_idx = param_offset + base_params + choice_block * (n_types - 1) + (type_num - 2);
 
-                    // Mark as fixed
+                    // Mark as fixed, at 0
                     if (param_idx >= 0 && param_idx < total_params) {
                         param_fixed_vec[param_idx] = true;
+                        defined_fixed_values.emplace_back(param_idx, 0.0);
                     }
                 }
             }
@@ -1472,6 +1497,8 @@ SEXP initialize_factor_model_cpp(List model_system, SEXP data, int n_quad = 8,
             }
         }
 
+        apply_defined_fixed_values(defined_fixed_values, init_params);
+
         // Apply user-fixed factor-distribution parameters from
         // factor$fixed_params (set via fix_factor_param() in R). Reuses the
         // same constructor-true layout the un-fix loop and the
@@ -1494,6 +1521,7 @@ SEXP initialize_factor_model_cpp(List model_system, SEXP data, int n_quad = 8,
         fm->SetEqualityConstraints(equality_map);
     } else {
         // No equality constraints - just set parameter constraints
+        apply_defined_fixed_values(defined_fixed_values, init_params);
         apply_fix_factor_param(factor_model, fac_struct, n_fac, n_types,
                                n_mixtures, any_uses_types, param_offset,
                                param_fixed_vec,
