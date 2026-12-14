@@ -240,3 +240,58 @@ test_that("fix_factor_param wins over free_params with a single warning", {
   expect_equal(unname(res3$std_errors["typeprob_2_intercept"]), 0.0,
                tolerance = 1e-12)
 })
+
+test_that("fix_factor_param: a start value other than the fixed value changes nothing outside the call", {
+  skip_on_cran()
+  # The parameter takes its fixed value in the likelihood and in the estimates, with one core
+  # and with two, and the caller's vector of starting values keeps its values.
+  set.seed(8)
+  n <- 500
+  f1 <- rnorm(n)
+  f2 <- 0.6 * f1 + rnorm(n, 0, 0.7)
+  dat <- data.frame(intercept = rep(1, n))
+  for (j in 1:3) dat[[paste0("y", j)]] <- 0.2 * j + c(1, 0.8, 1.2)[j] * f1 + rnorm(n, 0, 0.6)
+  for (j in 1:3) dat[[paste0("w", j)]] <- -0.1 * j + c(1, 0.9, 1.1)[j] * f2 + rnorm(n, 0, 0.6)
+  fm <- define_factor_model(n_factors = 2, factor_structure = "SE_linear")
+  fm <- fix_factor_param(fm, c(se_intercept = 0))
+  comp <- function(name, ln) {
+    define_model_component(name = name, data = dat, outcome = name, factor = fm,
+                           covariates = "intercept", model_type = "linear",
+                           loading_normalization = ln)
+  }
+  ms <- define_model_system(list(comp("y1", c(1, 0)), comp("y2", c(NA, 0)), comp("y3", c(NA, 0)),
+                                 comp("w1", c(0, 1)), comp("w2", c(0, NA)), comp("w3", c(0, NA))), fm)
+  start <- initialize_parameters(ms, dat, verbose = FALSE)$init_params
+  start["se_intercept"] <- -0.4
+  before <- start + 0   # a copy in other memory
+
+  fits <- lapply(1:2, function(cores) {
+    ctrl <- define_estimation_control(n_quad_points = 8, num_cores = cores)
+    estimate_model_rcpp(ms, dat, init_params = start, control = ctrl, optimizer = "nlminb",
+                        parallel = cores > 1, verbose = FALSE)
+  })
+  expect_identical(start, before)
+  for (fit in fits) {
+    expect_equal(fit$convergence, 0)
+    expect_equal(fit$estimates[["se_intercept"]], 0)
+    expect_equal(fit$std_errors[["se_intercept"]], 0)
+  }
+  expect_equal(fits[[2]]$loglik, fits[[1]]$loglik, tolerance = 1e-10)
+  expect_lt(max(abs(fits[[2]]$estimates - fits[[1]]$estimates)), 1e-6)
+
+  # the same holds for an evaluation without optimization and for a model built directly
+  ctrl <- define_estimation_control(n_quad_points = 8, num_cores = 1)
+  ev <- estimate_model_rcpp(ms, dat, init_params = start, control = ctrl, optimizer = "nlminb",
+                            parallel = FALSE, verbose = FALSE, evaluate_only = TRUE)
+  expect_identical(start, before)
+  expect_false("se_intercept" %in% names(ev$par_free))
+  expect_identical(names(ev$gradient), names(ev$par_free))
+  expect_identical(rownames(ev$hessian), names(ev$par_free))
+  at_fixed <- start
+  at_fixed["se_intercept"] <- 0
+  ev0 <- estimate_model_rcpp(ms, dat, init_params = at_fixed, control = ctrl, optimizer = "nlminb",
+                             parallel = FALSE, verbose = FALSE, evaluate_only = TRUE)
+  expect_equal(ev$loglik, ev0$loglik, tolerance = 1e-12)
+  ptr <- initialize_factor_model_cpp(ms, as.matrix(dat), 8L, start)
+  expect_identical(start, before)
+})

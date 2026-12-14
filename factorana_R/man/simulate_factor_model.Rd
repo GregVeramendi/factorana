@@ -132,6 +132,28 @@ factor structures. The simulated outcome column is named after each
 component's outcome variable, so the returned data frame can be re-estimated
 with the same model system.
 }
+\section{Quadratic and interaction factor terms}{
+
+A component with \code{factor_spec = "quadratic"}, \code{"interactions"} or \code{"full"}
+is simulated with its second-order factor terms, \verb{<comp>_loading_quad_<k>}
+times the square of factor \code{k} and \verb{<comp>_loading_inter_<j>_<k>} times the
+product of factors \code{j} and \code{k}, as in the likelihood. The legacy layout
+holds their sum in the detail column \verb{sim_<name>_Vfacprod}, after the
+\verb{_Vfac<k>} columns. The C++ code has no such terms, so the column exists
+only for these components.
+}
+
+\section{Structural equation with latent types}{
+
+In an \verb{SE_*} structure with \code{n_types > 1} the structural equation has an
+intercept per non-reference type (\verb{se_intercept_type_<t>}). The type of a
+unit is drawn from the factors without that intercept, as the likelihood
+computes the type probabilities, and the outcome factor of the unit is then
+shifted by the intercept of its type. The factor columns of the result hold
+the shifted value, which is the one the components read. A mixture of
+normals in an \verb{SE_*} structure applies to the input factors.
+}
+
 \section{Covariates of the factor model}{
 
 A factor-mean covariate (\code{factor_covariates}) shifts the factor mean of a

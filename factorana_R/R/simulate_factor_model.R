@@ -65,6 +65,31 @@
   s
 }
 
+# Second-order factor terms of a component (`factor_spec`), as Model::Eval() in src/Model.cpp
+# adds them to the linear predictor: sum_k <pref>_loading_quad_<k> * f_k^2 for "quadratic" and
+# "full", and sum_{j<k} <pref>_loading_inter_<j>_<k> * f_j * f_k for "interactions" and "full"
+# with at least two factors. `pref` is the component name, or <comp>_c<a> for alternative a of
+# a multinomial logit. Returns a vector of length n, or NULL for a component with linear
+# factor terms only.
+.sim_second_order_terms <- function(params, comp, fmat, pref = comp$name) {
+  spec <- comp$factor_spec
+  if (is.null(spec) || identical(spec, "linear")) return(NULL)
+  nfac <- ncol(fmat)
+  v <- numeric(nrow(fmat))
+  if (spec %in% c("quadratic", "full")) {
+    for (k in seq_len(nfac)) {
+      v <- v + .sim_param(params, sprintf("%s_loading_quad_%d", pref, k)) * fmat[, k]^2
+    }
+  }
+  if (spec %in% c("interactions", "full") && nfac >= 2L) {
+    for (j in seq_len(nfac - 1L)) for (k in (j + 1L):nfac) {
+      v <- v + .sim_param(params, sprintf("%s_loading_inter_%d_%d", pref, j, k)) *
+        fmat[, j] * fmat[, k]
+    }
+  }
+  v
+}
+
 # Mean shifts of the factors from the covariates of the factor model, for the base rows of
 # the simulated units. `fac` is an n x nfac matrix: column k holds
 # sum_j factor_mean_<k>_<cov_j> * (x_j - c_j) for a factor with a mean equation (every factor,
@@ -106,10 +131,50 @@
   list(fac = fac, se = se)
 }
 
+# Draw `nk` independent factors for all n units: one normal per factor, or a mixture of
+# normals (`nmix` > 1) with the weights and means of the likelihood. The mixture weights are
+# w_m = exp(mix<m>_logweight) / (1 + sum_j exp(mix<j>_logweight)), the last mixture is the
+# reference, and its mean keeps the overall mean of each factor at 0. Returns an n x nk
+# matrix, with the mixture drawn for each unit in the attribute "mixture". `fac_shift` holds
+# the mean shifts from the covariates of the factor model (a model with a mixture has none).
+.sim_draw_normal_factors <- function(params, n, nk, nmix, fac_shift) {
+  fmat <- matrix(0.0, n, nk)
+  if (nmix > 1L) {
+    lw <- vapply(seq_len(nmix - 1L), function(m)
+      .sim_param(params, sprintf("mix%d_logweight", m)), numeric(1))
+    den <- 1 + sum(exp(lw))
+    w <- c(exp(lw) / den, 1 / den)
+    means <- matrix(0.0, nmix, nk)
+    for (m in seq_len(nmix - 1L)) for (k in seq_len(nk)) {
+      means[m, k] <- .sim_param(params, sprintf("mix%d_factor_mean_%d", m, k))
+    }
+    for (k in seq_len(nk)) {
+      means[nmix, k] <- -sum(exp(lw) * means[seq_len(nmix - 1L), k])
+    }
+    sds <- matrix(0.0, nmix, nk)
+    for (m in seq_len(nmix)) for (k in seq_len(nk)) {
+      sds[m, k] <- sqrt(.sim_param(params, sprintf("mix%d_factor_var_%d", m, k)))
+    }
+    comp_draw <- sample.int(nmix, n, replace = TRUE, prob = w)
+    for (k in seq_len(nk)) {
+      fmat[, k] <- means[comp_draw, k] + sds[comp_draw, k] * stats::rnorm(n)
+    }
+    attr(fmat, "mixture") <- comp_draw
+    return(fmat)
+  }
+  for (k in seq_len(nk)) {
+    sd_k <- sqrt(.sim_param(params, sprintf("factor_var_%d", k)))
+    fmat[, k] <- sd_k * stats::rnorm(n) + fac_shift[, k]
+  }
+  fmat
+}
+
 # Draw the latent factors for all n units. Returns an n x nfac matrix. Handles
 # independent, correlated (2-factor), mixture-of-normals, and structural-
 # equation (SE_*) factor structures. `shifts` holds the mean shifts from the covariates of
-# the factor model (.sim_covariate_shifts()), or NULL.
+# the factor model (.sim_covariate_shifts()), or NULL. The outcome factor of an SE structure
+# is returned without the intercept of the unit's type, which .sim_se_type_shift() adds once
+# the type is drawn.
 .sim_draw_factors <- function(fm, params, n, shifts = NULL) {
   nfac <- fm$n_factors
   if (nfac == 0) return(matrix(0.0, n, 0))
@@ -119,31 +184,29 @@
   se_shift <- if (is.null(shifts)) 0.0 else shifts$se
 
   # ---- structural-equation structures: draw input factors + residual ----
+  # A mixture of normals applies to the input factors. The residual is one normal.
   if (structure %in% c("SE_linear", "SE_quadratic", "SE_interactions", "SE_full")) {
     n_input <- nfac - 1L
-    fmat <- matrix(0.0, n, nfac)
-    for (k in seq_len(n_input)) {
-      sd_k <- sqrt(.sim_param(params, sprintf("factor_var_%d", k)))
-      fmat[, k] <- sd_k * stats::rnorm(n) + fac_shift[, k]
-    }
+    fin <- .sim_draw_normal_factors(params, n, n_input, nmix, fac_shift)
     se_int <- .sim_param(params, "se_intercept")
     res_sd <- sqrt(.sim_param(params, "se_residual_var"))
     fout <- se_int + res_sd * stats::rnorm(n) + se_shift
     for (j in seq_len(n_input)) {
-      fout <- fout + .sim_param(params, sprintf("se_linear_%d", j)) * fmat[, j]
+      fout <- fout + .sim_param(params, sprintf("se_linear_%d", j)) * fin[, j]
     }
     if (structure %in% c("SE_quadratic", "SE_full")) {
       for (j in seq_len(n_input)) {
-        fout <- fout + .sim_param(params, sprintf("se_quadratic_%d", j)) * fmat[, j]^2
+        fout <- fout + .sim_param(params, sprintf("se_quadratic_%d", j)) * fin[, j]^2
       }
     }
     if (structure %in% c("SE_interactions", "SE_full") && n_input >= 2L) {
       for (a in seq_len(n_input - 1L)) for (b in (a + 1L):n_input) {
         fout <- fout + .sim_param(params, sprintf("se_interaction_%d_%d", a, b)) *
-          fmat[, a] * fmat[, b]
+          fin[, a] * fin[, b]
       }
     }
-    fmat[, nfac] <- fout
+    fmat <- cbind(fin, fout, deparse.level = 0)
+    attr(fmat, "mixture") <- attr(fin, "mixture")
     return(fmat)
   }
 
@@ -158,41 +221,19 @@
     return(fmat)
   }
 
-  # ---- independent factors, possibly a mixture of normals ----
-  if (nmix > 1L) {
-    # mixture weights via the legacy logit scheme; last mixture is the reference
-    lw <- vapply(seq_len(nmix - 1L), function(m)
-      .sim_param(params, sprintf("mix%d_logweight", m)), numeric(1))
-    den <- 1 + sum(exp(lw))
-    w <- c(exp(lw) / den, 1 / den)
-    # per-mixture means; the last mixture's mean keeps the overall mean at 0
-    means <- matrix(0.0, nmix, nfac)
-    for (m in seq_len(nmix - 1L)) for (k in seq_len(nfac)) {
-      means[m, k] <- .sim_param(params, sprintf("mix%d_factor_mean_%d", m, k))
-    }
-    for (k in seq_len(nfac)) {
-      means[nmix, k] <- -sum(exp(lw) * means[seq_len(nmix - 1L), k])
-    }
-    sds <- matrix(0.0, nmix, nfac)
-    for (m in seq_len(nmix)) for (k in seq_len(nfac)) {
-      sds[m, k] <- sqrt(.sim_param(params, sprintf("mix%d_factor_var_%d", m, k)))
-    }
-    comp_draw <- sample.int(nmix, n, replace = TRUE, prob = w)
-    fmat <- matrix(0.0, n, nfac)
-    for (k in seq_len(nfac)) {
-      fmat[, k] <- means[comp_draw, k] + sds[comp_draw, k] * stats::rnorm(n)
-    }
-    attr(fmat, "mixture") <- comp_draw
-    return(fmat)
-  }
+  # ---- independent factors, one normal each or a mixture of normals ----
+  .sim_draw_normal_factors(params, n, nfac, nmix, fac_shift)
+}
 
-  # plain independent normals
-  fmat <- matrix(0.0, n, nfac)
-  for (k in seq_len(nfac)) {
-    sd_k <- sqrt(.sim_param(params, sprintf("factor_var_%d", k)))
-    fmat[, k] <- sd_k * stats::rnorm(n) + fac_shift[, k]
-  }
-  fmat
+# The intercept of the structural equation of each unit's type: se_intercept_type_<t> for a
+# unit of type t = 2..ntyp, and 0 for the reference type. The likelihood computes the type
+# probabilities from the factors without this term and then adds it to the outcome factor of
+# the type (FactorModel::CalcLkhd(), `se_type_offset`), so the simulation draws the type first
+# and shifts the outcome factor afterwards. No random number is drawn here.
+.sim_se_type_shift <- function(params, types, ntyp) {
+  off <- c(0.0, vapply(seq_len(ntyp)[-1L], function(t)
+    .sim_param(params, sprintf("se_intercept_type_%d", t)), numeric(1)))
+  off[types]
 }
 
 # Draw a latent type (1..n_types) per unit from the type model: a multinomial
@@ -354,6 +395,24 @@
 #' factor structures. The simulated outcome column is named after each
 #' component's outcome variable, so the returned data frame can be re-estimated
 #' with the same model system.
+#'
+#' @section Quadratic and interaction factor terms:
+#' A component with `factor_spec = "quadratic"`, `"interactions"` or `"full"`
+#' is simulated with its second-order factor terms, `<comp>_loading_quad_<k>`
+#' times the square of factor `k` and `<comp>_loading_inter_<j>_<k>` times the
+#' product of factors `j` and `k`, as in the likelihood. The legacy layout
+#' holds their sum in the detail column `sim_<name>_Vfacprod`, after the
+#' `_Vfac<k>` columns. The C++ code has no such terms, so the column exists
+#' only for these components.
+#'
+#' @section Structural equation with latent types:
+#' In an `SE_*` structure with `n_types > 1` the structural equation has an
+#' intercept per non-reference type (`se_intercept_type_<t>`). The type of a
+#' unit is drawn from the factors without that intercept, as the likelihood
+#' computes the type probabilities, and the outcome factor of the unit is then
+#' shifted by the intercept of its type. The factor columns of the result hold
+#' the shifted value, which is the one the components read. A mixture of
+#' normals in an `SE_*` structure applies to the input factors.
 #'
 #' @section Covariates of the factor model:
 #' A factor-mean covariate (`factor_covariates`) shifts the factor mean of a
@@ -674,6 +733,13 @@ simulate_factor_model <- function(object, data, n = NULL, params = NULL,
   }
   fmat <- .sim_draw_factors(fm, params, n, shifts)
   types <- if (ntyp > 1L) .sim_draw_types(fm, params, fmat, n) else rep(1L, n)
+  # The type model reads the factors as drawn. In an SE structure with types the outcome
+  # factor of a unit then takes the intercept of its type, and the components read that value.
+  fmat_types <- fmat
+  if (ntyp > 1L && nfac > 0L &&
+      fm$factor_structure %in% c("SE_linear", "SE_quadratic", "SE_interactions", "SE_full")) {
+    fmat[, nfac] <- fmat[, nfac] + .sim_se_type_shift(params, types, ntyp)
+  }
 
   # ---- resolve endogenous-regressor links and order producers before consumers ----
   if (!is.null(endogenous_bins)) {
@@ -776,7 +842,7 @@ simulate_factor_model <- function(object, data, n = NULL, params = NULL,
       blocks = blocks[comp_names[sim_order]], fmat = fmat, types = types, ntyp = ntyp,
       index = index, index_name = if (is.null(index_var)) "xid" else index_var,
       type_block = if (ntyp > 1L) {
-        .sim_legacy_type_block(type_model_name, params, fmat, types, ntyp, detail_types)
+        .sim_legacy_type_block(type_model_name, params, fmat_types, types, ntyp, detail_types)
       } else NULL)
     rm(blocks)
     if (requireNamespace("data.table", quietly = TRUE)) data.table::setDT(out)
@@ -998,6 +1064,9 @@ simulate_factor_model <- function(object, data, n = NULL, params = NULL,
       vfac[[k]] <- .sim_loading_value(params, comp, k) * fmat[, k]
       facsum <- facsum + vfac[[k]]
     }
+    # quadratic and interaction factor terms (factor_spec), NULL for linear factor terms
+    vfac2 <- .sim_second_order_terms(params, comp, fmat)
+    if (!is.null(vfac2)) facsum <- facsum + vfac2
     V <- (xb + facsum) + .sim_type_intercept(params, comp, types)
     K <- 2L
     prob_legacy <- NULL
@@ -1045,6 +1114,7 @@ simulate_factor_model <- function(object, data, n = NULL, params = NULL,
         pc$Vx <- matrix(xb, n, 1L)
         pc$Vend <- matrix(vend, n, 1L)
         pc$Vfac <- lapply(vfac, function(v) matrix(v, n, 1L))
+        if (!is.null(vfac2)) pc$Vfacprod <- matrix(vfac2, n, 1L)
         pc$Vtyp <- lapply(.sim_type_parts(params, comp, types, ntyp),
                           function(v) matrix(v, n, 1L))
         pc$eps <- matrix(eps, n, 1L)
@@ -1099,7 +1169,8 @@ simulate_factor_model <- function(object, data, n = NULL, params = NULL,
 }
 
 # Rank-invariant multinomial logit utilities: an n x K matrix whose column a
-# holds V_a = X*beta_a + sum_k lambda_{a,k} f_k + type intercept for the
+# holds V_a = X*beta_a + sum_k lambda_{a,k} f_k (+ the quadratic and interaction
+# factor terms of `factor_spec`) + type intercept for the
 # non-reference alternatives a = 2..K, and 0 for the reference alternative in
 # column 1. Parameter names follow the fitted-estimate convention: binary logit
 # (K = 2) uses the single-block form <comp>_<cov> / <comp>_loading_<k>, and
@@ -1118,6 +1189,7 @@ simulate_factor_model <- function(object, data, n = NULL, params = NULL,
     Vx <- matrix(0.0, n, K - 1L)
     Vend <- matrix(0.0, n, K - 1L)
     Vfac <- lapply(seq_len(nfac), function(k) matrix(0.0, n, K - 1L))
+    Vfacprod <- NULL
     Vtyp <- lapply(seq_len(max(ntyp - 1L, 0L)), function(t) matrix(0.0, n, K - 1L))
   }
   for (a in seq_len(K - 1L)) {
@@ -1138,6 +1210,15 @@ simulate_factor_model <- function(object, data, n = NULL, params = NULL,
       facsum <- facsum + fk
       if (parts) Vfac[[k]][, a] <- fk
     }
+    # quadratic and interaction factor terms of this alternative (factor_spec)
+    fac2 <- .sim_second_order_terms(params, comp, fmat, pref)
+    if (!is.null(fac2)) {
+      facsum <- facsum + fac2
+      if (parts) {
+        if (is.null(Vfacprod)) Vfacprod <- matrix(0.0, n, K - 1L)
+        Vfacprod[, a] <- fac2
+      }
+    }
     Vc[, a + 1L] <- beta_v + facsum + .sim_type_intercept(params, comp, types, pref)
     if (parts) {
       Vx[, a] <- beta_v
@@ -1146,7 +1227,10 @@ simulate_factor_model <- function(object, data, n = NULL, params = NULL,
       for (t in seq_along(tp)) Vtyp[[t]][, a] <- tp[[t]]
     }
   }
-  if (parts) attr(Vc, "parts") <- list(Vx = Vx, Vend = Vend, Vfac = Vfac, Vtyp = Vtyp)
+  if (parts) {
+    attr(Vc, "parts") <- c(list(Vx = Vx, Vend = Vend, Vfac = Vfac, Vtyp = Vtyp),
+                           if (!is.null(Vfacprod)) list(Vfacprod = Vfacprod))
+  }
   Vc
 }
 

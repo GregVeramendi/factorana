@@ -303,14 +303,17 @@ test_that("SE_linear model with 2-mixture input factor works", {
   expect_true("se_linear_1" %in% param_names, label = "se_linear_1 present")
   expect_true("se_residual_var" %in% param_names, label = "se_residual_var present")
 
-  # SKIPPED: nmix=2 combined with SE_linear is weakly identified with only 2
-  # indicators per factor. mix2_factor_var_1, mix1_factor_mean_1, and
-  # mix1_logweight get stuck with zero or huge SEs, and nlminb cannot reach
-  # strict convergence. Re-enable once either (a) the test is rewritten with
-  # enough indicators to identify the mixture, or (b) a fix_mixture_param()
-  # helper is added to fix mixture params at truth. Strict convergence
-  # (result$convergence == 0) is REQUIRED — see CLAUDE.md.
-  skip("nmix=2 + SE_linear identification issue; re-enable after fix")
+  # SKIPPED: the analytical gradient of an SE structure with a mixture is wrong for the
+  # mixture parameters, so nlminb cannot reach strict convergence. At one parameter vector
+  # (SE_linear, 2,000 rows, n_quad = 16) the analytical gradient of mix2_factor_var_1 and of
+  # mix1_factor_mean_1 is exactly 0 where central differences of the log-likelihood give
+  # -16.1 and 47.5, and mix1_factor_var_1 and mix1_logweight disagree too (6.2 against 22.3,
+  # -0.3 against 5.5). The gradient of se_linear_1 agrees (-50.511 against -50.510). The
+  # zero or huge standard errors of these parameters come from that, and the earlier reading
+  # (weak identification with two indicators per factor) does not explain an exact zero.
+  # Re-enable once the derivatives of the mixture parameters are corrected for SE structures.
+  # Strict convergence (result$convergence == 0) is REQUIRED (see CLAUDE.md).
+  skip("nmix=2 + SE_linear: analytical gradient of the mixture parameters is wrong; re-enable after fix")
 
   result <- estimate_model_rcpp(model_system = ms, data = dat, control = control, optimizer = "nlminb", verbose = FALSE)
 
@@ -382,9 +385,9 @@ test_that("SE_quadratic model with 2-mixture input factor works", {
   expect_true("mix1_factor_var_1" %in% param_names, label = "mix1_factor_var_1 present (SE_quad)")
   expect_true("se_quadratic_1" %in% param_names, label = "se_quadratic_1 present (SE_quad)")
 
-  # SKIPPED: see comment on SE_linear+mixture test above. Strict convergence
-  # (result$convergence == 0) is REQUIRED — see CLAUDE.md.
-  skip("nmix=2 + SE_quadratic identification issue; re-enable after fix")
+  # SKIPPED: see the comment on the SE_linear + mixture test above. Strict convergence
+  # (result$convergence == 0) is REQUIRED (see CLAUDE.md).
+  skip("nmix=2 + SE_quadratic: analytical gradient of the mixture parameters is wrong; re-enable after fix")
 
   result <- estimate_model_rcpp(model_system = ms, data = dat, control = control, optimizer = "nlminb", verbose = FALSE)
 

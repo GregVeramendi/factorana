@@ -40,6 +40,10 @@
       for (k in seq_len(nfac)) {
         cols[[sprintf("%s_Vfac%d%s", pre, k - 1L, sfx[a])]] <- blank(p$Vfac[[k]][, a])
       }
+      # the quadratic and interaction factor terms of a component with a `factor_spec`
+      if (!is.null(p$Vfacprod)) {
+        cols[[sprintf("%s_Vfacprod%s", pre, sfx[a])]] <- blank(p$Vfacprod[, a])
+      }
       if (typed) {
         for (t in seq_len(ntyp - 1L)) {
           cols[[sprintf("%s_Vtyp%d%s", pre, t - 1L, sfx[a])]] <- blank(p$Vtyp[[t]][, a])

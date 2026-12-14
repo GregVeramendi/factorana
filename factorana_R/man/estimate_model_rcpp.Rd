@@ -113,7 +113,8 @@ not named keeps its default.}
 a list with the log-likelihood (\code{loglik}), the gradient and the Hessian
 of the free parameters at the starting values (\code{init_params}, or the
 default starting values), the free starting values (\code{par_free}) and the
-number of workers (\code{n_workers}). The values come from the functions the
+number of workers (\code{n_workers}). The three are named by parameter. The
+values come from the functions the
 optimizer calls, so a parallel call evaluates them across its workers. Use it
 to compare the likelihood of a one-core run with that of a parallel run.
 (default FALSE)}

@@ -1205,7 +1205,8 @@ print_adaptive_quadrature_summary <- function(factor_ses, factor_vars, threshold
 #'   a list with the log-likelihood (\code{loglik}), the gradient and the Hessian
 #'   of the free parameters at the starting values (\code{init_params}, or the
 #'   default starting values), the free starting values (\code{par_free}) and the
-#'   number of workers (\code{n_workers}). The values come from the functions the
+#'   number of workers (\code{n_workers}). The three are named by parameter. The
+#'   values come from the functions the
 #'   optimizer calls, so a parallel call evaluates them across its workers. Use it
 #'   to compare the likelihood of a one-core run with that of a parallel run.
 #'   (default FALSE)
@@ -1501,6 +1502,18 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
       }
     }
     full_init_params <- .canonical_init
+  }
+
+  # A parameter fixed by fix_factor_param() takes its fixed value, whatever its starting
+  # value. The value is set here, on R's copy of the vector, so that the caller's vector is
+  # not changed, and the workers of a parallel run and the reported estimate hold the value
+  # the likelihood uses. A name that is not a parameter of the model stops in
+  # setup_parameter_constraints().
+  .fixed_factor_params <- model_system$factor$fixed_params
+  if (length(.fixed_factor_params) > 0L && !is.null(.canonical_names)) {
+    .fixed_pos <- match(names(.fixed_factor_params), .canonical_names)
+    .fixed_ok <- !is.na(.fixed_pos)
+    full_init_params[.fixed_pos[.fixed_ok]] <- unname(.fixed_factor_params)[.fixed_ok]
   }
 
   # Initialize factor models on each worker
@@ -2017,11 +2030,21 @@ estimate_model_rcpp <- function(model_system, data, init_params = NULL,
   # Evaluation without optimization: the log-likelihood, gradient and Hessian at the starting
   # values, from the functions the optimizer calls, so across the workers of a parallel run.
   if (isTRUE(evaluate_only)) {
+    eval_gradient <- -gradient_fn(init_params)
+    eval_hessian <- -hessian_fn(init_params)
+    eval_par <- init_params
+    # Named by parameter when the free parameters of R and of the C++ model line up one to one.
+    if (length(param_constraints$free_idx) == length(init_params)) {
+      free_names <- param_names[param_constraints$free_idx]
+      names(eval_par) <- free_names
+      names(eval_gradient) <- free_names
+      dimnames(eval_hessian) <- list(free_names, free_names)
+    }
     return(list(
       loglik = -objective_fn(init_params),
-      gradient = -gradient_fn(init_params),
-      hessian = -hessian_fn(init_params),
-      par_free = init_params,
+      gradient = eval_gradient,
+      hessian = eval_hessian,
+      par_free = eval_par,
       n_workers = length(data_splits),
       covariate_centers = covariate_centers
     ))

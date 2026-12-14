@@ -1,3 +1,79 @@
+# factorana 1.8.10
+
+## Bug fixes
+
+* **`simulate_factor_model()` uses the type intercepts of a structural
+  equation.** In an `SE_*` structure with `n_types > 1` the simulator did not
+  read `se_intercept_type_<t>`, so every type had the outcome factor of the
+  reference type. The type of a unit is now drawn from the factors without that
+  intercept, as the likelihood computes the type probabilities, and the outcome
+  factor of the unit is then shifted by the intercept of its type. In a check
+  with 200,000 simulated units and an intercept of 2.0 for type 2, the
+  regression of the outcome factor on the input factor and the type-2 indicator
+  gives 2.004 for the indicator (it gave 0.004). The shift draws no random
+  number.
+* **`simulate_factor_model()` uses the quadratic and interaction factor terms
+  of a component.** A component with `factor_spec = "quadratic"`,
+  `"interactions"` or `"full"` was simulated from its linear factor terms only.
+  The index now holds `<comp>_loading_quad_<k>` times the square of factor `k`
+  and `<comp>_loading_inter_<j>_<k>` times the product of factors `j` and `k`,
+  for every component type. In a check with 200,000 simulated units, the
+  regression of a linear outcome on the factors and their products gives 0.226,
+  0.036 and -0.297 for true second-order loadings of 0.227, 0.034 and -0.296 (it
+  gave -0.000, 0.002 and -0.000). The legacy layout holds the sum of these terms
+  in the detail column `sim_<name>_Vfacprod`, after the `_Vfac<k>` columns, for
+  these components only.
+* **`simulate_factor_model()` simulates an SE structure with a mixture of
+  normals.** The simulator stopped on such a model (`factor_var_1` not found).
+  It now draws the input factors from the mixture and the residual of the
+  structural equation from one normal, as the likelihood does.
+* **A start value does not replace the value of `fix_factor_param()`, and the
+  caller's vector of start values is not changed.** With `init_params` holding
+  another value than the fixed one, the C++ initializer wrote the fixed value
+  into the vector it received, which was the caller's own vector. A one-core
+  fit therefore changed that vector in place, and a parallel fit reported the
+  start value as the estimate of the fixed parameter although the likelihood
+  used the fixed value. In a check with a parameter fixed at 0 and a start
+  value of -0.125, the two-core fit reported -0.125 with the log-likelihood of
+  the one-core fit, and it now reports 0. The fixed value is now set in R on a
+  copy, and the C++ initializer works on a copy of the vector. Fits whose start
+  values hold the fixed value, such as the estimates of an earlier fit of the
+  same model, are unchanged.
+
+## Changes
+
+* `estimate_model_rcpp(evaluate_only = TRUE)` names the gradient, the Hessian
+  and `par_free` by parameter.
+* For the same seed, a model without typed SE intercepts, second-order factor
+  terms or an SE mixture simulates the data of 1.8.9: 14 of 14 comparisons
+  (seven model systems, two layouts) are identical.
+
+## Known issue
+
+* **The analytical gradient of an SE structure with a mixture of normals is
+  wrong for the mixture parameters.** At one parameter vector with 4,000 rows,
+  the analytical gradient of `mix2_factor_var_1` and of `mix1_factor_mean_1` is
+  exactly 0 where central differences of the log-likelihood give 26.0 and 30.7,
+  and the two disagree for `mix1_factor_var_1` (53.9 against 27.9) and
+  `mix1_logweight` (-1.2 against 16.6). The gradient of `se_linear_1` agrees
+  (117.240 against 117.241), and so does the log-likelihood value with the
+  simulated data. Such a model should not be estimated until the derivatives
+  are corrected. The two skipped tests in `test-mixture.R` state this cause.
+
+## Tests
+
+* `test-simulate-every-parameter.R` changes each parameter of a model in turn
+  and requires the simulated data to change, for eleven model systems and both
+  layouts. On the 1.8.9 simulator it flags the typed SE intercepts and the
+  second-order loadings, and the SE mixture stops. The file also scores
+  simulated data with the likelihood at the parameters of the simulation. With
+  4,000 units, the statistic is 44.3 for the SE structure with types (28
+  degrees of freedom, 0.999 critical value 56.9) and 68.1 for the components
+  with a `factor_spec` (79 degrees of freedom, critical value 123.6). Data from
+  the 1.8.9 simulator give 997 and 1,031.
+* `test-fix-factor-param.R` has a case with a start value other than the fixed
+  value, with one core and with two.
+
 # factorana 1.8.9
 
 ## Bug fixes

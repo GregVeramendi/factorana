@@ -51,7 +51,8 @@ List gauss_hermite_quadrature(int n) {
 // (factor_var, [factor_corr], mix_means, mix_logweight, se_*,
 //  typeprob/type_loading, factor_mean, se_cov), looks up each fixed name,
 // marks param_fixed_vec[idx] = true, and overrides init_params[idx] with
-// the user-supplied value. The same layout is also used by the un-fix
+// the user-supplied value. `init_params` is the copy that
+// initialize_factor_model_cpp() makes of the caller's vector. The same layout is also used by the un-fix
 // loop at the top of initialize_factor_model_cpp and by the
 // equality_constraints map; keep all three in sync if the layout changes.
 static inline void apply_fix_factor_param(
@@ -293,7 +294,9 @@ static std::vector<std::vector<double>> centered_covariates(
 //' @param model_system R model_system object
 //' @param data Data frame or matrix with all variables
 //' @param n_quad Number of quadrature points
-//' @param init_params Optional initial parameter vector (used to set fixed parameter values)
+//' @param init_params Optional initial parameter vector (used to set fixed parameter values).
+//'   The vector is not changed: a parameter fixed by `fix_factor_param()` takes its fixed
+//'   value in the model, whatever the value in `init_params`.
 //' @param covariate_centers Optional named numeric vector: the value at which each
 //'   factor-mean covariate and each SE covariate is centered. Without it a covariate is
 //'   centered at its mean over the rows of `data`. A caller that passes a part of the
@@ -305,6 +308,16 @@ static std::vector<std::vector<double>> centered_covariates(
 SEXP initialize_factor_model_cpp(List model_system, SEXP data, int n_quad = 8,
                                   Nullable<NumericVector> init_params = R_NilValue,
                                   Nullable<NumericVector> covariate_centers = R_NilValue) {
+
+    // Work on a copy of the starting values. apply_fix_factor_param() writes the values fixed
+    // by fix_factor_param() into this vector, and a NumericVector built from an R vector
+    // shares its memory, so without the copy the caller's R vector would change in place.
+    // `init_params_copy` keeps the copy protected until the function returns.
+    NumericVector init_params_copy;
+    if (init_params.isNotNull()) {
+        init_params_copy = Rcpp::clone(NumericVector(init_params));
+        init_params = Nullable<NumericVector>(init_params_copy);
+    }
 
     // Extract factor model information
     List factor_model = model_system["factor"];

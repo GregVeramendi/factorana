@@ -19,7 +19,9 @@ initialize_factor_model_cpp(
 
 \item{n_quad}{Number of quadrature points}
 
-\item{init_params}{Optional initial parameter vector (used to set fixed parameter values)}
+\item{init_params}{Optional initial parameter vector (used to set fixed parameter values).
+The vector is not changed: a parameter fixed by \code{fix_factor_param()} takes its fixed
+value in the model, whatever the value in \code{init_params}.}
 
 \item{covariate_centers}{Optional named numeric vector: the value at which each
 factor-mean covariate and each SE covariate is centered. Without it a covariate is
